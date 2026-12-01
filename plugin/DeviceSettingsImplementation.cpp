@@ -294,7 +294,8 @@ namespace Plugin {
         DELEGATE_TO_COMPONENT(_fpdSettings, GetFPDColor, indicator, color)
     }
     
-    Core::hresult DeviceSettingsImp::SetFPDColor(const FPDIndicator indicator, const uint32_t color) {
+    Core::hresult DeviceSettingsImp::SetFPDColor(const FPDIndicator indicator, const uint32_t color, const bool persist) {
+        (void)persist;
         DELEGATE_TO_COMPONENT(_fpdSettings, SetFPDColor, indicator, color)
     }
     
@@ -781,7 +782,8 @@ namespace Plugin {
         DELEGATE_TO_COMPONENT(_videoPortSettings, IsVideoPortActive, handle, active)
     }
     
-    Core::hresult DeviceSettingsImp::GetVideoPortResolution(const int32_t handle, VideoPortResolution &resolution) {
+    Core::hresult DeviceSettingsImp::GetVideoPortResolution(const int32_t handle, VideoPortResolution &resolution, const bool persist) {
+        (void)persist;
         DELEGATE_TO_COMPONENT(_videoPortSettings, GetVideoPortResolution, handle, resolution)
     }
     
