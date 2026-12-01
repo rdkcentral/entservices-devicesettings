@@ -504,7 +504,7 @@ namespace Plugin {
         // Get the User Persisted Resolution Based on Handle
         VideoPortResolution presolution;
         if (_deviceSettings) {
-            uint32_t result = _deviceSettings->GetVideoPortResolution(handle, presolution);
+            uint32_t result = _deviceSettings->GetVideoPortResolution(handle, presolution, true);
             if (result != Core::ERROR_NONE) {
                 DSLOG_ERR("Failed to get persisted resolution");
                 return;
