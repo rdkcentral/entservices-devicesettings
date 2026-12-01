@@ -158,6 +158,7 @@ target_link_libraries(${PLUGIN_IMPLEMENTATION}
     PRIVATE
         CompileSettingsDebug::CompileSettingsDebug
         ${NAMESPACE}Plugins::${NAMESPACE}Plugins
+        ${NAMESPACE}Definitions::${NAMESPACE}Definitions
         WPEFrameworkHelpers::WPEFrameworkHelpers
         ${GLIB2_LIBRARIES})
 
