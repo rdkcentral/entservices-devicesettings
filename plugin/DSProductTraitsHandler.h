@@ -19,6 +19,8 @@
 
 #pragma once
 
+#include "Module.h"
+
 #include <string>
 #include <mutex>
 #include <interfaces/IPowerManager.h>
