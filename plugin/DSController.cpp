@@ -166,9 +166,11 @@ namespace Plugin {
 
         setvbuf(stdout, NULL, _IOLBF, 0);
 
+#if !defined(RDK_SERVICE_L2_TEST)
         IARM_Bus_Init(IARM_BUS_DSMGR_PLUGIN_NAME);
         IARM_Bus_Connect();
         IARM_Bus_RegisterEvent(IARM_BUS_DSMGR_EVENT_MAX);
+#endif
 
         Init();
 
@@ -180,8 +182,10 @@ namespace Plugin {
         }
         DSLOG_INFO("ResOverride DSController::Start _ignoreEdid: %d", _ignoreEdid);
 
+#if !defined(RDK_SERVICE_L2_TEST)
         IARM_Bus_RegisterEventHandler(IARM_BUS_SYSMGR_NAME, IARM_BUS_SYSMGR_EVENT_SYSTEMSTATE, _EventHandler);
         IARM_Bus_RegisterCall(IARM_BUS_COMMON_API_SysModeChange, _SysModeChange);
+#endif
 
         // Initialize power event listener (migrated from dsMGR)
         // Note: service parameter will be passed separately via InitializePowerEventListener()
@@ -218,6 +222,7 @@ namespace Plugin {
          *
          * If TuneReady is already set before we start, signal the resolution thread
          * now so it picks it up immediately without waiting for an event. */
+#if !defined(RDK_SERVICE_L2_TEST)
         IARM_Bus_SYSMgr_GetSystemStates_Param_t tuneReadyParam;
         memset(&tuneReadyParam, 0, sizeof(tuneReadyParam));
         IARM_Bus_Call(IARM_BUS_SYSMGR_NAME, IARM_BUS_SYSMGR_API_GetSystemStates,
@@ -231,6 +236,7 @@ namespace Plugin {
             pthread_cond_signal(&_mutexCond);
             pthread_mutex_unlock(&_mutexLock);
         }
+#endif
 
         return Core::ERROR_NONE;
     }
@@ -250,8 +256,10 @@ namespace Plugin {
         
         Deinit();
         
+#if !defined(RDK_SERVICE_L2_TEST)
         IARM_Bus_Disconnect();
         IARM_Bus_Term();
+#endif
         
         return Core::ERROR_NONE;
     }
@@ -1101,8 +1109,10 @@ namespace Plugin {
             ScheduleEdidDump();
         }
         DSLOG_INFO("Broadcasting IARM_BUS_SYSMGR_EVENT_SYSTEMSTATE event for HDCP status: %d", HDCPeventData.data.systemStates.state);
+#if !defined(RDK_SERVICE_L2_TEST)
         IARM_Bus_BroadcastEvent(IARM_BUS_SYSMGR_NAME, (IARM_EventId_t)IARM_BUS_SYSMGR_EVENT_SYSTEMSTATE,
                                 (void*)&HDCPeventData, sizeof(HDCPeventData));
+#endif
     }
 
     void DSController::OnDisplayHDMIHotPlug(const DisplayEvent displayEvent) {
