@@ -18,6 +18,16 @@
  */
 #pragma once
 
+#if defined(RDK_SERVICE_L2_TEST)
+
+#define TELEMETRY_INIT(component) do { (void)(component); } while(0)
+#define TELEMETRY_UNINIT() do { } while(0)
+#define TELEMETRY_EVENT_STRING(marker, value) do { (void)(marker); (void)(value); } while(0)
+#define TELEMETRY_EVENT_FLOAT(marker, value) do { (void)(marker); (void)(value); } while(0)
+#define TELEMETRY_EVENT_INT(marker, value) do { (void)(marker); (void)(value); } while(0)
+
+#else
+
 // Mirrors lib32-iarmmgrs dsmgr's utils/iarmutilslogger.h: the legacy dsmgr
 // daemon defines these macros itself against <telemetry_busmessage_sender.h>
 // rather than including rdk/ds-rpc/dsTelemetry.h (that header is only used by
@@ -48,3 +58,5 @@
     do { \
         t2_event_d((char*)marker, (int)value); \
     } while(0)
+
+#endif
