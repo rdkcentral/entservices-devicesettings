@@ -231,7 +231,7 @@ namespace Plugin {
                    tuneReadyParam.TuneReadyStatus.state, _hdcpAuthenticated);
 
         if (1 == tuneReadyParam.TuneReadyStatus.state) {
-            DSLOG_INFO("TuneReady already set; signalling connected event");
+            DSLOG_INFO("TuneReady already set, signalling resolution thread");
             _tuneReady = 1;
             pthread_mutex_lock(&_mutexLock);
             _displayEventStatus = dsDISPLAY_EVENT_CONNECTED;
@@ -400,19 +400,15 @@ namespace Plugin {
             edisplayEventStatusLocal = _displayEventStatus;
             pthread_mutex_unlock(&_mutexLock);
             
-            DSLOG_INFO("Setting Resolution On:: HDMI %s Event with TuneReady status = %d",
+            DSLOG_INFO("Resolution thread: HDMI %s event, TuneReady=%d, HDCP authenticated=%d",
                    (edisplayEventStatusLocal == dsDISPLAY_EVENT_CONNECTED ? "Connect" : "Disconnect"),
-                   _tuneReady);
-            DSLOG_INFO("Resolution thread wake: event=%d tuneReady=%d authenticated=%d",
-                   static_cast<int>(edisplayEventStatusLocal), _tuneReady, _hdcpAuthenticated);
+                   _tuneReady, _hdcpAuthenticated);
             
             if (_hotplugEventSrc) {
                 g_source_remove(_hotplugEventSrc);
                 DSLOG_INFO("Cleared Hot Plug Event Time source %d", _hotplugEventSrc);
                 _hotplugEventSrc = 0;
             }
-
-
             if ((1 == _tuneReady) && (dsDISPLAY_EVENT_CONNECTED == edisplayEventStatusLocal)) {
                 if (_hdcpAuthenticated) {
                     if (_instance) {
@@ -445,8 +441,7 @@ namespace Plugin {
 
     void DSController::SetVideoPortResolution()
     {
-        DSLOG_INFO("Enter");
-        DSLOG_INFO("SetVideoPortResolution entered: authenticated=%d bootupFlag=%d ignoreEdid=%d",
+        DSLOG_INFO("Enter: authenticated=%d bootupFlag=%d ignoreEdid=%d",
                    _hdcpAuthenticated, _bootupFlagEnabled, _ignoreEdid);
         
         int32_t hdmiHandle = 0;
@@ -522,8 +517,8 @@ namespace Plugin {
         // Always evaluated: it refreshes the cached EDID checksum.
         bool edidChanged = DumpEdidOnChecksumDiff(nullptr);
         bool usePersisted = _bootupFlagEnabled || edidChanged;
-        DSLOG_INFO("Resolution source decision: bootupFlag=%d edidChanged=%d usePersisted=%d",
-                   _bootupFlagEnabled, edidChanged, usePersisted);
+        DSLOG_INFO("Resolution source decision: bootupFlag=%d edidChanged=%d",
+                   _bootupFlagEnabled, edidChanged);
 
         VideoPortResolution presolution;
         if (_deviceSettings) {
@@ -578,9 +573,8 @@ namespace Plugin {
                             supportedResolutionList->Release();
                             supportedResolutionList = nullptr;
                         }
-                        DSLOG_INFO("EDID supported resolution count from iterator: %zu", edidSupportedNames.size());
-                        DSLOG_INFO("Persisted/platform mode %s supported by EDID=%d",
-                                   presolution.name.c_str(),
+                        DSLOG_INFO("EDID supported resolution count from iterator: %zu; mode %s supported=%d",
+                                   edidSupportedNames.size(), presolution.name.c_str(),
                                    edidSupportedNames.count(presolution.name) > 0);
 
                         auto isResInEdid = [&](const char* name) -> bool {
