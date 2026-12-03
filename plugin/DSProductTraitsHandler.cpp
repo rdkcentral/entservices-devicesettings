@@ -155,6 +155,9 @@ bool UXController::SetBootloaderPatternInternal(mfrBlPattern_t pattern)
 
 bool UXController::SetBootloaderPattern(mfrBlPattern_t pattern) const
 {
+#if defined(RDK_SERVICE_L2_TEST)
+    return true;
+#else
     bool ret = true;
 
     if (false == _enableSilentRebootSupport) {
@@ -171,6 +174,7 @@ bool UXController::SetBootloaderPattern(mfrBlPattern_t pattern) const
         DSLOG_INFO("Successfully set bootloader pattern %d", (int)pattern);
     }
     return ret;
+#endif
 }
 
 void UXController::SetBootloaderPatternAsync(mfrBlPattern_t pattern) const
