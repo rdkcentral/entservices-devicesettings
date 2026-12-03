@@ -44,7 +44,7 @@ extern "C" {
 #include <glib.h>
 
 namespace {
-constexpr uint16_t kMaxEdidDataSize = 1024;
+constexpr uint16_t kMaxEdidDataSize = 512;
 }
 
 // For glib APIs - conditional include
