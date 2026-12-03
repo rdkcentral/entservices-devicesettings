@@ -131,6 +131,9 @@ namespace Plugin {
         DS_TIME_COMPONENT("Host::Create", _hostSettings = DeviceSettingsHostImpl::Create());
         DS_TIME_COMPONENT("Display::Create", _displaySettings = DeviceSettingsDisplayImpl::Create());
         DS_TIME_COMPONENT("Audio::Create", _audioSettings = DeviceSettingsAudioImpl::Create());
+        if (_audioSettings != nullptr) {
+            _audioSettings->InitialiseHAL();
+        }
         DS_TIME_COMPONENT("VideoPort::Create", _videoPortSettings = DeviceSettingsVideoPortImpl::Create());
         DS_TIME_COMPONENT("VideoDevice::Create", _videoDeviceSettings = DeviceSettingsVideoDeviceImpl::Create());
         DS_TIME_COMPONENT("FPD::Create", _fpdSettings = DeviceSettingsFPDImpl::Create());

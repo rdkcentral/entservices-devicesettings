@@ -276,7 +276,10 @@ namespace Plugin {
 
     public:
         /** Called from DeviceSettingsImp::Configure() to trigger deferred HAL init. */
-        void InitialiseHAL() { _audio.InitialiseHAL(); }
+        void InitialiseHAL()
+        {
+            _audio.Platform_init();
+        }
     };
 } // namespace Plugin
 } // namespace WPEFramework

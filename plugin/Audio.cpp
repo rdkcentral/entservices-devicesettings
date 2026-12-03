@@ -31,7 +31,6 @@ Audio::Audio(INotification& parent, std::shared_ptr<IPlatform> platform)
     : _platform(std::move(platform))
     , _parent(parent)
 {
-    Platform_init();
 }
 
 void Audio::Platform_init()
