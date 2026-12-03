@@ -46,6 +46,7 @@
 #define DS_VP_DEFAULT_RESOLUTION_2160P  "2160p"
 
 static int videoPort_isInitialized = 0;
+static int videoPort_isPlatInitialized = 0;
 
 // Persistent resolution settings — initialised in getPersistenceValue() based on profileType.
 // TV profile (profileType=1) defaults to DS_VP_DEFAULT_RESOLUTION_2160P; STB defaults to DS_VP_DEFAULT_RESOLUTION_1080P.
@@ -71,10 +72,6 @@ class dVideoPortImpl : public hal::dVideoPort::IPlatform {
     // delete copy constructor and assignment operator
     dVideoPortImpl(const dVideoPortImpl&) = delete;
     dVideoPortImpl& operator=(const dVideoPortImpl&) = delete;
-
-    mutable std::mutex _videoPortHandleMutex;
-    mutable DeviceSettingsHAL::VideoPortHandleCache<VideoPortPortConfig> _videoPortHandleCache;
-    bool _videoPortIsPlatInitialized = false;
 
     static std::atomic<int>& cachedHdcpStatus()
     {
@@ -120,12 +117,6 @@ public:
     {
         static dVideoPortImpl* instance = nullptr;
         return instance;
-    }
-
-    // Display connection queries share the VideoPort HAL handle lifetime.
-    bool ResolveVideoPortHandle(const int32_t handle, intptr_t& halHandle) const
-    {
-        return validateVideoPortHandle(handle, __FUNCTION__, halHandle);
     }
 
     // Legacy parity helper: apply persisted preferred color depth constrained by sink capabilities.
@@ -174,7 +165,7 @@ public:
         // Note: videoPort_isInitialized should only be set in setAllCallbacks after callback registration
         // Don't set it here as it prevents callback registration condition from working
 
-        if (!_videoPortIsPlatInitialized) {
+        if (!videoPort_isPlatInitialized) {
             DSLOG_INFO("<dsVideoPort>");
             dsError_t eError = dsVideoPortInit();
             if (dsERR_NONE != eError) {
@@ -201,30 +192,18 @@ public:
                 // immediately after VideoPort HAL initialization.
                 ApplyPreferredColorDepthAfterHdmiReset();
             
-            {
-                std::lock_guard<std::mutex> lock(_videoPortHandleMutex);
-                _videoPortHandleCache.Clear();
-                populateVideoPortHandleCacheLocked();
-                _videoPortIsPlatInitialized = true;
-            }
+            videoPort_isPlatInitialized = 1;
             DSLOG_INFO("completed: platformInitialized=%d, videoPort_isInitialized=%d",
-                    _videoPortIsPlatInitialized, videoPort_isInitialized);
+                    videoPort_isPlatInitialized, videoPort_isInitialized);
         }
     }
 
     void DeInitialiseHAL()
     {
-        bool wasInitialized = false;
-        {
-            std::lock_guard<std::mutex> lock(_videoPortHandleMutex);
-            _videoPortHandleCache.Clear();
-            wasInitialized = _videoPortIsPlatInitialized;
-            _videoPortIsPlatInitialized = false;
-            DSLOG_INFO("VideoPort handle cache invalidated: platformWasInitialized=%d", wasInitialized);
-        }
-        if (wasInitialized)
+        if (videoPort_isPlatInitialized)
         {
             dsVideoPortTerm();
+            videoPort_isPlatInitialized = 0;
         }
         videoPort_isInitialized = 0;
     }
@@ -259,9 +238,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         bool dsEnabled = false;
         dsError_t eError = dsIsVideoPortEnabled(halHandle, &dsEnabled);
@@ -281,9 +258,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, enabled=%s", handle, enabled ? "true" : "false");
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         dsError_t eError = dsEnableVideoPort(halHandle, enabled);
         if (eError == dsERR_NONE) {
@@ -301,9 +276,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         bool dsConnected = false;
         dsError_t eError = dsIsDisplayConnected(halHandle, &dsConnected);
@@ -324,15 +297,8 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
 
-        dsVideoPortType_t portType = dsVIDEOPORT_TYPE_MAX;
-        intptr_t halHandle = 0;
-        if (!resolvePortTypeByHandle(handle, portType, halHandle)) {
-            DSLOG_ERR(" unable to resolve video port type for handle=%d", handle);
-            return retCode;
-        }
-
         bool dsActive = false;
-        dsError_t eError = dsIsVideoPortActive(halHandle, &dsActive);
+        dsError_t eError = dsIsVideoPortActive(handle, &dsActive);
         if (eError == dsERR_NONE) {
             active = dsActive;
             retCode = WPEFramework::Core::ERROR_NONE;
@@ -350,15 +316,8 @@ public:
         DSLOG_INFO(" handle=%d, persist=%s", handle, persist ? "true" : "false");
 
         dsVideoPortType_t portType = dsVIDEOPORT_TYPE_MAX;
-        intptr_t halHandle = 0;
-        int32_t portIndex = -1;
-        if (!resolvePortTypeByHandle(handle, portType, halHandle, &portIndex)) {
+        if (!resolvePortTypeByHandle(handle, portType)) {
             DSLOG_ERR(" unable to resolve video port type for handle=%d", handle);
-            return retCode;
-        }
-        if (portIndex != 0) {
-            DSLOG_ERR("GetVideoPortResolution unsupported for type=%d index=%d: resolution state supports index 0 only",
-                portType, portIndex);
             return retCode;
         }
 
@@ -372,7 +331,7 @@ public:
         }
 
         bool isConnected = false;
-        dsError_t connectedError = dsIsDisplayConnected(halHandle, &isConnected);
+        dsError_t connectedError = dsIsDisplayConnected(handle, &isConnected);
         if (connectedError != dsERR_NONE) {
             DSLOG_ERR(" dsIsDisplayConnected failed with error: %d", connectedError);
         }
@@ -385,7 +344,7 @@ public:
 
         dsVideoPortResolution_t dsResolution;
         memset(&dsResolution, 0, sizeof(dsResolution));
-        dsError_t eError = dsGetResolution(halHandle, &dsResolution);
+        dsError_t eError = dsGetResolution(handle, &dsResolution);
         if (eError == dsERR_NONE) {
             resolution = convertVideoPortResolution(dsResolution);
             retCode = WPEFramework::Core::ERROR_NONE;
@@ -404,9 +363,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO("handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
 
         typedef dsError_t (*dsGetIgnoreEDIDStatus_t)(intptr_t handle, bool* ignoreEDID);
         static dsGetIgnoreEDIDStatus_t dsGetIgnoreEDIDStatusFunc = nullptr;
@@ -437,9 +394,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetColorDepth_t)(intptr_t handle, unsigned int* color_depth);
         static dsGetColorDepth_t dsGetColorDepthFunc = 0;
@@ -478,9 +433,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, colorDepth=%u", handle, colorDepth);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         // Use dsSetPreferredColorDepth instead since dsSetVideoPortColorDepth may not exist
         dsDisplayColorDepth_t dsColorDepth = static_cast<dsDisplayColorDepth_t>(colorDepth);
@@ -500,9 +453,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetQuantizationRange_t)(intptr_t handle, dsDisplayQuantizationRange_t* quantization_range);
         static dsGetQuantizationRange_t dsGetQuantizationRangeFunc = 0;
@@ -538,9 +489,7 @@ public:
     uint32_t SetVideoPortQuantizationRange(const int32_t handle, const VideoPortQuantizationRange quantizationRange) override
     {
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return WPEFramework::Core::ERROR_GENERAL;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         // dsVideoPort.c has no dsSetQuantizationRange; quantization range is a read-only sink attribute
         DSLOG_WARN(" not supported by DS HAL (read-only sink property)");
         return WPEFramework::Core::ERROR_NONE;
@@ -551,9 +500,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetColorSpace_t)(intptr_t handle, dsDisplayColorSpace_t* color_space);
         static dsGetColorSpace_t dsGetColorSpaceFunc = 0;
@@ -589,9 +536,7 @@ public:
     uint32_t SetColorSpace(const int32_t handle, const VideoPortColorSpace colorSpace) override
     {
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return WPEFramework::Core::ERROR_GENERAL;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         // dsVideoPort.c has no dsSetColorSpace; color space is a read-only EDID-negotiated property
         DSLOG_WARN(" not supported by DS HAL (read-only sink property)");
         return WPEFramework::Core::ERROR_NONE;
@@ -602,9 +547,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
 
         // No standalone dsGetFrameRate API; frame rate is embedded in the resolution name (e.g. "1080p60", "2160p30")
         dsVideoPortResolution_t dsResolution;
@@ -634,9 +577,7 @@ public:
     uint32_t SetVideoPortFrameRate(const int32_t handle, const uint32_t frameRate) override
     {
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return WPEFramework::Core::ERROR_GENERAL;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         // No standalone dsSetFrameRate API; frame rate is set via dsSetResolution as part of the resolution name
         DSLOG_WARN(" not a separate HAL operation — frame rate is implicit in SetVideoPortResolution");
         return WPEFramework::Core::ERROR_NONE;
@@ -646,9 +587,7 @@ public:
     {
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return WPEFramework::Core::ERROR_GENERAL;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         hdcpStatus = convertHdcpStatus(static_cast<dsHdcpStatus_t>(cachedHdcpStatus().load()));
         DSLOG_INFO(" SUCCESS - cached status=%d", static_cast<int>(hdcpStatus));
         return WPEFramework::Core::ERROR_NONE;
@@ -659,9 +598,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetHDCPProtocol_t)(intptr_t handle, dsHdcpProtocolVersion_t* protocolVersion);
         static dsGetHDCPProtocol_t dsGetHDCPProtocolFunc = 0;
@@ -698,9 +635,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetHDCPReceiverProtocol_t)(intptr_t handle, dsHdcpProtocolVersion_t* protocolVersion);
         static dsGetHDCPReceiverProtocol_t dsGetHDCPReceiverProtocolFunc = 0;
@@ -737,9 +672,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetHDCPCurrentProtocol_t)(intptr_t handle, dsHdcpProtocolVersion_t* protocolVersion);
         static dsGetHDCPCurrentProtocol_t dsGetHDCPCurrentProtocolFunc = 0;
@@ -776,9 +709,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetVideoEOTF_t)(intptr_t handle, dsHDRStandard_t* video_eotf);
         static dsGetVideoEOTF_t dsGetVideoEOTFFunc = 0;
@@ -816,9 +747,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetMatrixCoefficients_t)(intptr_t handle, dsDisplayMatrixCoefficients_t* matrix_coefficients);
         static dsGetMatrixCoefficients_t dsGetMatrixCoefficientsFunc = 0;
@@ -856,9 +785,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsIsDisplaySurround_t)(intptr_t handle, bool *surround);
         static dsIsDisplaySurround_t dsIsDisplaySurroundFunc = 0;
@@ -896,9 +823,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetSurroundMode_t)(intptr_t handle, int *surround);
         static dsGetSurroundMode_t dsGetSurroundModeFunc = 0;
@@ -936,9 +861,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetCurrentOutputSettings_t)(intptr_t handle, dsHDRStandard_t* video_eotf, dsDisplayMatrixCoefficients_t* matrix_coefficients, dsDisplayColorSpace_t* color_space, unsigned int* color_depth, dsDisplayQuantizationRange_t* quantization_range);
         static dsGetCurrentOutputSettings_t dsGetCurrentOutputSettingsFunc = 0;
@@ -992,12 +915,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, persist=%s", handle, persist ? "true" : "false");
 
-        dsVideoPortType_t portType = dsVIDEOPORT_TYPE_MAX;
-        intptr_t halHandle = 0;
-        if (!resolvePortTypeByHandle(handle, portType, halHandle)) {
-            DSLOG_ERR(" unable to resolve video port type for handle=%d", handle);
-            return retCode;
-        }
+        intptr_t halHandle = static_cast<intptr_t>(handle);
 
         if (persist) {
             // Use persistent color depth - following dsVideoPort.c pattern
@@ -1044,12 +962,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, colorDepth=%d, persist=%s", handle, static_cast<int>(colorDepth), persist ? "true" : "false");
 
-        dsVideoPortType_t portType = dsVIDEOPORT_TYPE_MAX;
-        intptr_t halHandle = 0;
-        if (!resolvePortTypeByHandle(handle, portType, halHandle)) {
-            DSLOG_ERR(" unable to resolve video port type for handle=%d", handle);
-            return retCode;
-        }
+        intptr_t halHandle = static_cast<intptr_t>(handle);
 
         // dsVideoPort.c setPreferredColorDepth: ignore the request entirely if the port isn't connected.
         bool isConnected = false;
@@ -1107,17 +1020,11 @@ public:
         DSLOG_INFO(" handle=%d, persist=%s, forceCompatibility=%s", handle, persist ? "true" : "false", forceCompatibility ? "true" : "false");
 
         dsVideoPortType_t portType = dsVIDEOPORT_TYPE_MAX;
-        intptr_t halHandle = 0;
-        int32_t portIndex = -1;
-        if (!resolvePortTypeByHandle(handle, portType, halHandle, &portIndex)) {
+        if (!resolvePortTypeByHandle(handle, portType)) {
             DSLOG_ERR(" unable to resolve video port type for handle=%d", handle);
             return retCode;
         }
-        if (portIndex != 0) {
-            DSLOG_ERR("SetVideoPortResolution unsupported for type=%d index=%d: resolution state supports index 0 only",
-                portType, portIndex);
-            return retCode;
-        }
+        intptr_t halHandle = static_cast<intptr_t>(handle);
 
         bool isConnected = false;
         dsError_t connectedError = dsIsDisplayConnected(halHandle, &isConnected);
@@ -1183,9 +1090,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, hdcpEnable=%s, hdcpKeySize=%u", handle, hdcpEnable ? "true" : "false", hdcpKeySize);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         dsError_t eError = dsEnableHDCP(halHandle, hdcpEnable, (char*)hdcpKey, static_cast<int>(hdcpKeySize));
         if (eError == dsERR_NONE) {
@@ -1203,9 +1108,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         bool dsHdcpEnabled = false;
         dsError_t eError = dsIsHDCPEnabled(halHandle, &dsHdcpEnabled);
@@ -1225,9 +1128,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetTVHDRCapabilitiesFunc_t)(intptr_t handle, int* capabilities);
         static dsGetTVHDRCapabilitiesFunc_t dsGetTVHDRCapabilitiesFunc = 0;
@@ -1265,9 +1166,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsSupportedTvResolutionsFunc_t)(intptr_t handle, int* resolutions);
         static dsSupportedTvResolutionsFunc_t dsSupportedTvResolutionsFunc = 0;
@@ -1305,9 +1204,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, disable=%s", handle, disable ? "true" : "false");
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         dsError_t eError = dsSetForceDisable4KSupport(halHandle, disable);
         if (eError == dsERR_NONE) {
@@ -1334,9 +1231,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         // Use correct DS HAL function: dsGetForceDisable4KSupport
         bool dsDisabled = false;
@@ -1358,9 +1253,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsIsOutputHDR_t)(intptr_t handle, bool* isHDR);
         static dsIsOutputHDR_t dsIsOutputHDRFunc = 0;
@@ -1430,9 +1323,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetHdmiPreference_t)(intptr_t handle, dsHdcpProtocolVersion_t* hdcpVersion);
         static dsGetHdmiPreference_t dsGetHdmiPreferenceFunc = 0;
@@ -1469,9 +1360,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, hdcpVersion=%d", handle, static_cast<int>(hdcpVersion));
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsSetHdmiPreference_t)(intptr_t handle, dsHdcpProtocolVersion_t* hdcpVersion);
         static dsSetHdmiPreference_t dsSetHdmiPreferenceFunc = 0;
@@ -1507,9 +1396,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, backgroundColor=%d", handle, static_cast<int>(backgroundColor));
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         dsVideoBackgroundColor_t dsBackgroundColor = static_cast<dsVideoBackgroundColor_t>(backgroundColor);
         dsError_t eError = dsSetBackgroundColor(halHandle, dsBackgroundColor);
@@ -1528,9 +1415,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, hdrMode=%d", handle, static_cast<int>(hdrMode));
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsSetForceHDRMode_t)(intptr_t handle, dsHDRStandard_t hdrMode);
         static dsSetForceHDRMode_t dsSetForceHDRModeFunc = 0;
@@ -1568,9 +1453,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!validateVideoPortHandle(handle, __FUNCTION__, halHandle)) {
-            return retCode;
-        }
+        toHalVideoPortHandle(handle, halHandle);
         
         typedef dsError_t (*dsColorDepthCapabilities_t)(intptr_t handle, unsigned int* colorDepthCapability);
         static dsColorDepthCapabilities_t dsColorDepthCapabilitiesFunc = 0;
@@ -1618,12 +1501,12 @@ public:
         
         // Debug logging to diagnose condition failure
         DSLOG_INFO("VideoPort callback registration check: videoPort_isInitialized=%d, platformInitialized=%d",
-                videoPort_isInitialized, _videoPortIsPlatInitialized);
+                videoPort_isInitialized, videoPort_isPlatInitialized);
         DEBUG_LOG("VideoPort requested callbacks: pre=%d post=%d hdcp=%d format=%d",
             static_cast<bool>(bundle.OnResolutionPreChange), static_cast<bool>(bundle.OnResolutionPostChange),
             static_cast<bool>(bundle.OnHDCPStatusChange), static_cast<bool>(bundle.OnVideoFormatUpdate));
         
-        if (_videoPortIsPlatInitialized && !videoPort_isInitialized) {
+        if (videoPort_isPlatInitialized && !videoPort_isInitialized) {
             DSLOG_INFO("VideoPort platform callback Initialization");
             bool callbacksRegistered = true;
             
@@ -1697,9 +1580,9 @@ public:
             videoPort_isInitialized = 1;
             DSLOG_INFO("VideoPort platform callback Initialization done");
         } else {
-            if (!_videoPortIsPlatInitialized) {
+            if (!videoPort_isPlatInitialized) {
                 DSLOG_ERR("VideoPort callback registration FAILED: Platform not initialized (platformInitialized=%d)",
-                       _videoPortIsPlatInitialized);
+                       videoPort_isPlatInitialized);
             }
             if (videoPort_isInitialized) {
                 DSLOG_WARN("VideoPort callback registration SKIPPED: Callbacks already initialized (videoPort_isInitialized=%d)",
@@ -2054,69 +1937,31 @@ private:
 
     
     // Helper methods for DS VideoPort HAL conversion
-    bool validateVideoPortHandle(const int32_t handle, const char* method, intptr_t& halHandle) const
+    void toHalVideoPortHandle(const int32_t handle, intptr_t& halHandle) const
     {
-        dsVideoPortType_t portType = dsVIDEOPORT_TYPE_MAX;
-        if (!resolvePortTypeByHandle(handle, portType, halHandle)) {
-            DSLOG_ERR("%s: unable to resolve video port type for handle=%d", method, handle);
-            return false;
-        }
-        return true;
+        halHandle = static_cast<intptr_t>(handle);
     }
 
-    bool populateVideoPortHandleCacheLocked() const
+    static bool resolvePortTypeByHandle(const int32_t handle, dsVideoPortType_t& portType)
     {
-        DSLOG_INFO("VideoPort handle cache build started");
-        std::vector<VideoPortTypeConfig> videoPortTypes;
-        std::vector<VideoPortPortConfig> videoPorts;
-        DeviceSettingsHAL::PopulateVideoPortConfig(videoPortTypes, videoPorts);
-        const bool populated = _videoPortHandleCache.Populate(videoPorts,
-            [](const VideoPortPortConfig& port, intptr_t& candidate) {
-                const dsVideoPortType_t type = static_cast<dsVideoPortType_t>(port.videoPortType);
-                const dsError_t error = dsGetVideoPort(type, port.videoPortIndex, &candidate);
-                DEBUG_LOG("VideoPort handle cache lookup: type=%d index=%d result=%d",
-                    type, port.videoPortIndex, error);
-                if (error != dsERR_NONE) {
-                    DSLOG_ERR(" dsGetVideoPort failed for type=%d index=%d, error=%d",
-                        type, port.videoPortIndex, error);
-                }
-                return error == dsERR_NONE;
-            });
-        if (!populated) {
-            DSLOG_ERR("Unable to populate complete video port handle cache");
-        } else {
-            DSLOG_INFO("VideoPort handle cache ready: configured ports=%zu", videoPorts.size());
+        const dsVideoPortType_t portTypes[] = {
+            dsVIDEOPORT_TYPE_HDMI,
+            dsVIDEOPORT_TYPE_INTERNAL,
+            dsVIDEOPORT_TYPE_COMPONENT,
+            dsVIDEOPORT_TYPE_BB,
+            dsVIDEOPORT_TYPE_RF
+        };
+        for (const auto candidateType : portTypes) {
+            intptr_t candidateHandle = 0;
+            if (dsGetVideoPort(candidateType, 0, &candidateHandle) == dsERR_NONE
+                && static_cast<int32_t>(candidateHandle) == handle) {
+                portType = candidateType;
+                return true;
+            }
         }
-        return populated;
-    }
 
-    bool resolvePortTypeByHandle(const int32_t handle, dsVideoPortType_t& portType, intptr_t& halHandle,
-        int32_t* portIndex = nullptr) const
-    {
-        std::lock_guard<std::mutex> lock(_videoPortHandleMutex);
-        DEBUG_LOG("VideoPort handle validation: handle=%d initialized=%d cacheReady=%d",
-            handle, _videoPortIsPlatInitialized, _videoPortHandleCache.IsReady());
         portType = dsVIDEOPORT_TYPE_MAX;
-        if (!_videoPortIsPlatInitialized) {
-            DSLOG_ERR("Video port platform not initialized");
-            return false;
-        }
-        if (!_videoPortHandleCache.IsReady() && !populateVideoPortHandleCacheLocked()) {
-            return false;
-        }
-        VideoPortPortConfig resolvedPort {};
-        const bool resolved = _videoPortHandleCache.Resolve(handle, halHandle, resolvedPort);
-        if (!resolved) {
-            DSLOG_ERR(" Invalid, ambiguous, or unavailable video port handle=%d", handle);
-            return false;
-        }
-        portType = static_cast<dsVideoPortType_t>(resolvedPort.videoPortType);
-        if (portIndex != nullptr) {
-            *portIndex = resolvedPort.videoPortIndex;
-        }
-        DEBUG_LOG("VideoPort handle validated: handle=%d type=%d index=%d",
-            handle, portType, resolvedPort.videoPortIndex);
-        return true;
+        return false;
     }
 
     static std::string defaultResolutionByProfile()

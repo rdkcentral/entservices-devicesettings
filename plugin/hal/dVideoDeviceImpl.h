@@ -26,7 +26,6 @@
 #include <algorithm>
 #include <cctype>
 #include <functional>
-#include <mutex>
 #include <iostream>
 #include <cstring>
 #include <dlfcn.h>
@@ -42,7 +41,6 @@
 
 #include <WPEFramework/interfaces/IDeviceSettingsVideoDevice.h>
 #include "DeviceSettingsTypes.h"
-#include "DeviceSettingsHALConfig.h"
 
 // Static global variables from dsVideoDevice.c conversion
 static int videoDevice_isInitialized = 0;
@@ -63,56 +61,9 @@ class dVideoDeviceImpl : public hal::dVideoDevice::IPlatform {
     dVideoDeviceImpl(const dVideoDeviceImpl&) = delete;
     dVideoDeviceImpl& operator=(const dVideoDeviceImpl&) = delete;
 
-    mutable std::mutex _videoDeviceHandleMutex;
-    mutable DeviceSettingsHAL::PortHandleCache<int32_t> _videoDeviceHandleCache;
-
-    bool populateVideoDeviceHandleCacheLocked() const
+    void toHalVideoDeviceHandle(const int32_t handle, intptr_t& halHandle) const
     {
-        DSLOG_INFO("VideoDevice handle cache build started");
-        std::vector<VideoDeviceConfigInfo> configs;
-        DeviceSettingsHAL::PopulateVideoDeviceConfig(configs);
-        std::vector<int32_t> indices;
-        if (!DeviceSettingsHAL::PopulateVideoDeviceIndices(configs.size(), indices)) {
-            DSLOG_ERR("Too many configured video devices: %zu", configs.size());
-            return false;
-        }
-        const bool populated = _videoDeviceHandleCache.Populate(indices,
-            [](const int32_t index, intptr_t& candidate) {
-                const dsError_t error = dsGetVideoDevice(index, &candidate);
-                DEBUG_LOG("VideoDevice handle cache lookup: index=%d result=%d", index, error);
-                if (error != dsERR_NONE) {
-                    DSLOG_ERR("dsGetVideoDevice failed for index=%d, error=%d", index, error);
-                }
-                return error == dsERR_NONE;
-            });
-        if (!populated) {
-            DSLOG_ERR("Unable to populate complete video device handle cache");
-        } else {
-            DSLOG_INFO("VideoDevice handle cache ready: configured devices=%zu", configs.size());
-        }
-        return populated;
-    }
-
-    bool resolveVideoDeviceHandle(const int32_t handle, intptr_t& halHandle) const
-    {
-        std::lock_guard<std::mutex> lock(_videoDeviceHandleMutex);
-        DEBUG_LOG("VideoDevice handle validation: handle=%d initialized=%d cacheReady=%d",
-            handle, videoDevice_isPlatInitialized, _videoDeviceHandleCache.IsReady());
-        if (!videoDevice_isPlatInitialized) {
-            DSLOG_ERR("Video device platform not initialized");
-            return false;
-        }
-        if (!_videoDeviceHandleCache.IsReady() && !populateVideoDeviceHandleCacheLocked()) {
-            return false;
-        }
-        int32_t deviceIndex = -1;
-        const bool resolved = _videoDeviceHandleCache.Resolve(handle, halHandle, deviceIndex);
-        if (!resolved) {
-            DSLOG_ERR("Invalid, ambiguous, or unavailable video device handle=%d", handle);
-        } else {
-            DEBUG_LOG("VideoDevice handle validated: handle=%d index=%d", handle, deviceIndex);
-        }
-        return resolved;
+        halHandle = static_cast<intptr_t>(handle);
     }
 
 public:
@@ -163,12 +114,7 @@ public:
             // Load persistence values after successful initialization - following dsVideoDevice.c pattern
             getPersistenceValue();
             
-            {
-                std::lock_guard<std::mutex> lock(_videoDeviceHandleMutex);
-                _videoDeviceHandleCache.Clear();
-                populateVideoDeviceHandleCacheLocked();
-                videoDevice_isPlatInitialized = 1;
-            }
+            videoDevice_isPlatInitialized = 1;
             DSLOG_INFO("completed: videoDevice_isPlatInitialized=%d, videoDevice_isInitialized=%d",
                     videoDevice_isPlatInitialized, videoDevice_isInitialized);
         }
@@ -176,17 +122,10 @@ public:
 
     void DeInitialiseHAL()
     {
-        bool wasInitialized = false;
-        {
-            std::lock_guard<std::mutex> lock(_videoDeviceHandleMutex);
-            _videoDeviceHandleCache.Clear();
-            wasInitialized = videoDevice_isPlatInitialized != 0;
-            videoDevice_isPlatInitialized = 0;
-            DSLOG_INFO("VideoDevice handle cache invalidated: platformWasInitialized=%d", wasInitialized);
-        }
-        if (wasInitialized)
+        if (videoDevice_isPlatInitialized)
         {
             dsVideoDeviceTerm();
+            videoDevice_isPlatInitialized = 0;
         }
         videoDevice_isInitialized = 0;
     }
@@ -235,9 +174,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, zoomSetting=%d", handle, static_cast<int>(zoomSetting));
         intptr_t halHandle = 0;
-        if (!resolveVideoDeviceHandle(handle, halHandle)) {
-            return retCode;
-        }
+        toHalVideoDeviceHandle(handle, halHandle);
         
         // Convert VideoDeviceZoom to dsVideoZoom_t
         dsVideoZoom_t dsZoom = convertVideoDeviceZoom(zoomSetting);
@@ -312,9 +249,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!resolveVideoDeviceHandle(handle, halHandle)) {
-            return retCode;
-        }
+        toHalVideoDeviceHandle(handle, halHandle);
         
         // Return the cached zoom setting
         zoomSetting = convertDSVideoZoom(srv_dfc);
@@ -329,9 +264,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!resolveVideoDeviceHandle(handle, halHandle)) {
-            return retCode;
-        }
+        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetHDRCapabilitiesFunc_t)(intptr_t handle, int *capabilities);
         static dsGetHDRCapabilitiesFunc_t func = 0;
@@ -368,9 +301,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!resolveVideoDeviceHandle(handle, halHandle)) {
-            return retCode;
-        }
+        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetSupportedVideoCodingFormatsFunc_t)(intptr_t handle, unsigned int *supported_formats);
         static dsGetSupportedVideoCodingFormatsFunc_t func = 0;
@@ -407,9 +338,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, videoCodec=%d", handle, static_cast<int>(videoCodec));
         intptr_t halHandle = 0;
-        if (!resolveVideoDeviceHandle(handle, halHandle)) {
-            return retCode;
-        }
+        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetVideoCodecInfoFunc_t)(intptr_t handle, dsVideoCodingFormat_t codec, dsVideoCodecInfo_t * info);
         static dsGetVideoCodecInfoFunc_t func = 0;
@@ -447,9 +376,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, disable=%s", handle, disable ? "true" : "false");
         intptr_t halHandle = 0;
-        if (!resolveVideoDeviceHandle(handle, halHandle)) {
-            return retCode;
-        }
+        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsDisableHDRSupportFunc_t)(intptr_t handle, bool enable);
         static dsDisableHDRSupportFunc_t func = 0;
@@ -489,9 +416,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, frfmode=%d", handle, frfmode);
         intptr_t halHandle = 0;
-        if (!resolveVideoDeviceHandle(handle, halHandle)) {
-            return retCode;
-        }
+        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsSetFRFModeFunc_t)(intptr_t handle, int frfmode);
         static dsSetFRFModeFunc_t func = 0;
@@ -522,9 +447,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!resolveVideoDeviceHandle(handle, halHandle)) {
-            return retCode;
-        }
+        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetFRFModeFunc_t)(intptr_t handle, int *frfmode);
         static dsGetFRFModeFunc_t func = 0;
@@ -557,9 +480,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!resolveVideoDeviceHandle(handle, halHandle)) {
-            return retCode;
-        }
+        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetCurrentDisframerateFunc_t)(intptr_t handle, char *framerate);
         static dsGetCurrentDisframerateFunc_t func = 0;
@@ -592,9 +513,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, framerate=%s", handle, framerate.c_str());
         intptr_t halHandle = 0;
-        if (!resolveVideoDeviceHandle(handle, halHandle)) {
-            return retCode;
-        }
+        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsSetDisplayframerateFunc_t)(intptr_t handle, char *frfmode);
         static dsSetDisplayframerateFunc_t func = 0;

@@ -23,7 +23,6 @@
 #include <dlfcn.h>
 #include <iostream>
 #include <functional>
-#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -75,9 +74,6 @@ class dDisplayImpl : public hal::dDisplay::IPlatform {
     // delete copy constructor and assignment operator
     dDisplayImpl(const dDisplayImpl&) = delete; 
     dDisplayImpl& operator=(const dDisplayImpl&) = delete;
-
-    mutable std::mutex _displayHandleMutex;
-    mutable DeviceSettingsHAL::VideoPortHandleCache<VideoPortPortConfig> _displayHandleCache;
 
 public:
     dDisplayImpl()
@@ -142,12 +138,7 @@ public:
             // Load persistence values after successful initialization
             getPersistenceValue();
             
-            {
-                std::lock_guard<std::mutex> lock(_displayHandleMutex);
-                _displayHandleCache.Clear();
-                populateDisplayHandleCacheLocked();
-                display_isPlatInitialized = 1;
-            }
+            display_isPlatInitialized = 1;
             DSLOG_INFO("completed: display_isPlatInitialized=%d, display_isInitialized=%d",
                     display_isPlatInitialized, display_isInitialized);
         }
@@ -155,17 +146,10 @@ public:
 
     void DeInitialiseHAL()
     {
-        bool wasInitialized = false;
-        {
-            std::lock_guard<std::mutex> lock(_displayHandleMutex);
-            _displayHandleCache.Clear();
-            wasInitialized = display_isPlatInitialized != 0;
-            display_isPlatInitialized = 0;
-            DSLOG_INFO("Display handle cache invalidated: platformWasInitialized=%d", wasInitialized);
-        }
-        if (wasInitialized)
+        if (display_isPlatInitialized)
         {
             dsDisplayTerm();
+            display_isPlatInitialized = 0;
         }
         display_isInitialized = 0;
     }
@@ -206,9 +190,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" videoPortHandle=%d", videoPortHandle);
         intptr_t halHandle = 0;
-        if (!resolveHandle(videoPortHandle, HandleSource::VideoPort, halHandle)) {
-            return retCode;
-        }
+        toHalDisplayHandle(videoPortHandle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -240,9 +222,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" videoPortHandle=%d", videoPortHandle);
         intptr_t halHandle = 0;
-        if (!resolveHandle(videoPortHandle, HandleSource::VideoPort, halHandle)) {
-            return retCode;
-        }
+        toHalDisplayHandle(videoPortHandle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -282,9 +262,7 @@ public:
         }
         // Despite the legacy parameter name, dsGetEDIDBytes consumes a display handle.
         intptr_t halHandle = 0;
-        if (!resolveHandle(videoPortHandle, HandleSource::Display, halHandle)) {
-            return retCode;
-        }
+        toHalDisplayHandle(videoPortHandle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -322,9 +300,7 @@ public:
             return retCode;
         }
         intptr_t halHandle = 0;
-        if (!resolveHandle(handle, HandleSource::Display, halHandle)) {
-            return retCode;
-        }
+        toHalDisplayHandle(handle, halHandle);
 
         pthread_mutex_lock(&dsDisplayLock);
 
@@ -422,9 +398,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         intptr_t halHandle = 0;
-        if (!resolveHandle(handle, HandleSource::Display, halHandle)) {
-            return retCode;
-        }
+        toHalDisplayHandle(handle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -452,9 +426,7 @@ public:
         DSLOG_INFO(" handle=%d", handle);
         supportedResolutionList = nullptr;
         intptr_t halHandle = 0;
-        if (!resolveHandle(handle, HandleSource::Display, halHandle)) {
-            return retCode;
-        }
+        toHalDisplayHandle(handle, halHandle);
 
         pthread_mutex_lock(&dsDisplayLock);
 
@@ -657,9 +629,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, enabled=%s", handle, enabled ? "true" : "false");
         intptr_t halHandle = 0;
-        if (!resolveHandle(handle, HandleSource::Display, halHandle)) {
-            return retCode;
-        }
+        toHalDisplayHandle(handle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -707,9 +677,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, contentType=%d", handle, contentType);
         intptr_t halHandle = 0;
-        if (!resolveHandle(handle, HandleSource::Display, halHandle)) {
-            return retCode;
-        }
+        toHalDisplayHandle(handle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -757,9 +725,7 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, scanInfo=%d", handle, scanInfo);
         intptr_t halHandle = 0;
-        if (!resolveHandle(handle, HandleSource::Display, halHandle)) {
-            return retCode;
-        }
+        toHalDisplayHandle(handle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -803,85 +769,9 @@ public:
     }
 
 private:
-    enum class HandleSource { Display, VideoPort };
-
-    bool populateDisplayHandleCacheLocked() const
+    void toHalDisplayHandle(const int32_t handle, intptr_t& halHandle) const
     {
-        DSLOG_INFO("Display handle cache build started");
-        const int lockError = pthread_mutex_lock(&dsDisplayLock);
-        if (lockError != 0) {
-            DSLOG_ERR("Could not lock display handle lookup, error=%d", lockError);
-            return false;
-        }
-        struct ScopedUnlock {
-            ~ScopedUnlock()
-            {
-                const int error = pthread_mutex_unlock(&dsDisplayLock);
-                if (error != 0) {
-                    DSLOG_ERR("Could not unlock display handle lookup, error=%d", error);
-                }
-            }
-        } unlock;
-        std::vector<VideoPortTypeConfig> types;
-        std::vector<VideoPortPortConfig> ports;
-        DeviceSettingsHAL::PopulateVideoPortConfig(types, ports);
-        const bool populated = _displayHandleCache.Populate(ports,
-            [](const VideoPortPortConfig& port, intptr_t& candidate) {
-                const auto type = static_cast<dsVideoPortType_t>(port.videoPortType);
-                const dsError_t error = dsGetDisplay(type, port.videoPortIndex, &candidate);
-                DEBUG_LOG("Display handle cache lookup: type=%d index=%d result=%d",
-                    type, port.videoPortIndex, error);
-                // A configured video port need not have a display; skip only explicit non-support.
-                if (error == dsERR_OPERATION_NOT_SUPPORTED) {
-                    return DeviceSettingsHAL::HandleLookupResult::Unsupported;
-                }
-                if (error != dsERR_NONE) {
-                    DSLOG_ERR("Display handle lookup failed for type=%d index=%d, error=%d",
-                        type, port.videoPortIndex, error);
-                    return DeviceSettingsHAL::HandleLookupResult::Failed;
-                }
-                return DeviceSettingsHAL::HandleLookupResult::Found;
-            });
-        if (!populated) {
-            DSLOG_ERR("Unable to populate complete display handle cache");
-        } else {
-            DSLOG_INFO("Display handle enumeration cached: configured ports=%zu; unsupported ports skipped",
-                ports.size());
-        }
-        return populated;
-    }
-
-    bool resolveHandle(const int32_t handle, const HandleSource source, intptr_t& halHandle) const
-    {
-        std::lock_guard<std::mutex> lock(_displayHandleMutex);
-        DEBUG_LOG("Display handle validation: handle=%d source=%d initialized=%d cacheReady=%d",
-            handle, static_cast<int>(source), display_isPlatInitialized, _displayHandleCache.IsReady());
-        if (!display_isPlatInitialized) {
-            DSLOG_ERR("Display platform not initialized");
-            return false;
-        }
-        if (source == HandleSource::VideoPort) {
-            DEBUG_LOG("Display handle validation: delegating handle=%d to owning VideoPort cache", handle);
-            const auto* videoPort = dVideoPortImpl::getInstance();
-            if (videoPort == nullptr) {
-                DSLOG_ERR("Video port platform unavailable for display handle lookup");
-                return false;
-            }
-            return videoPort->ResolveVideoPortHandle(handle, halHandle);
-        }
-        if (!_displayHandleCache.IsReady() && !populateDisplayHandleCacheLocked()) {
-            return false;
-        }
-        VideoPortPortConfig resolvedPort {};
-        const bool resolved = _displayHandleCache.Resolve(handle, halHandle, resolvedPort);
-        if (!resolved) {
-            DSLOG_ERR("Invalid, ambiguous, or unavailable handle=%d source=%d",
-                handle, static_cast<int>(source));
-        } else {
-            DEBUG_LOG("Display handle validated: handle=%d type=%d index=%d",
-                handle, static_cast<int>(resolvedPort.videoPortType), resolvedPort.videoPortIndex);
-        }
-        return resolved;
+        halHandle = static_cast<intptr_t>(handle);
     }
 
     bool registerDisplayEventCallbacks()

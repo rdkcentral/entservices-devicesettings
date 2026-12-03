@@ -20,7 +20,6 @@
 
 #include "dAudio.h"
 #include "DeviceSettingsTypes.h"
-#include "DeviceSettingsHALConfig.h"
 
 #include <interfaces/IDeviceSettingsAudio.h>
 
@@ -104,8 +103,6 @@ private:
     dAudioImpl& operator=(const dAudioImpl&) = delete;
     
     bool _isInitialized;
-    mutable std::mutex _audioPortHandleMutex;
-    mutable DeviceSettingsHAL::AudioPortHandleCache<AudioPortConfigInfo> _audioPortHandleCache;
 
     // Audio ducking state management
     bool _isDuckingInProgress;
@@ -115,60 +112,24 @@ private:
     // Audio port state tracking
     bool _audioPortEnabled[dsAUDIOPORT_TYPE_MAX];
 
-    bool populateAudioPortHandleCacheLocked() const
+    dsAudioPortType_t getAudioPortType(const intptr_t handle) const
     {
-        DSLOG_INFO("Audio handle cache build started");
-        std::vector<AudioTypeConfigInfo> audioTypes;
-        std::vector<AudioPortConfigInfo> audioPorts;
-        DeviceSettingsHAL::PopulateAudioConfig(audioTypes, audioPorts);
-        const bool populated = _audioPortHandleCache.Populate(audioPorts,
-            [this](const AudioPortConfigInfo& port, intptr_t& candidate) {
-                const dsAudioPortType_t type = convertToDS(port.audioPortType);
-                const dsError_t error = dsGetAudioPort(type, port.audioPortIndex, &candidate);
-                DEBUG_LOG("Audio handle cache lookup: type=%d index=%d result=%d",
-                    type, port.audioPortIndex, error);
-                if (error != dsERR_NONE) {
-                    DSLOG_ERR("dsGetAudioPort failed for type=%d index=%d, error=%d",
-                        type, port.audioPortIndex, error);
-                }
-                return error == dsERR_NONE;
-            });
-        if (!populated) {
-            DSLOG_ERR("Unable to populate complete audio port handle cache");
-        } else {
-            DSLOG_INFO("Audio handle cache ready: configured ports=%zu", audioPorts.size());
-        }
-        return populated;
-    }
+        const dsAudioPortType_t portTypes[] = {
+            dsAUDIOPORT_TYPE_HDMI,
+            dsAUDIOPORT_TYPE_SPDIF,
+            dsAUDIOPORT_TYPE_SPEAKER,
+            dsAUDIOPORT_TYPE_HDMI_ARC,
+            dsAUDIOPORT_TYPE_HEADPHONE
+        };
 
-    bool resolveAudioPortHandle(const int32_t handle, intptr_t& halHandle,
-        dsAudioPortType_t* portType = nullptr, int32_t* portIndex = nullptr) const
-    {
-        std::lock_guard<std::mutex> lock(_audioPortHandleMutex);
-        DEBUG_LOG("Audio handle validation: handle=%d initialized=%d cacheReady=%d",
-            handle, _isInitialized, _audioPortHandleCache.IsReady());
-        if (!_isInitialized) {
-            DSLOG_ERR("Audio platform not initialized");
-            return false;
-        }
-        if (!_audioPortHandleCache.IsReady() && !populateAudioPortHandleCacheLocked()) {
-            return false;
-        }
-        AudioPortConfigInfo resolvedPort {};
-        const bool resolved = _audioPortHandleCache.Resolve(handle, halHandle, resolvedPort);
-        if (!resolved) {
-            DSLOG_ERR("Invalid, ambiguous, or unavailable audio port handle=%d", handle);
-        } else if (portType != nullptr) {
-            *portType = convertToDS(resolvedPort.audioPortType);
-        }
-        if (resolved) {
-            if (portIndex != nullptr) {
-                *portIndex = resolvedPort.audioPortIndex;
+        for (const auto portType : portTypes) {
+            intptr_t portHandle = 0;
+            if (dsGetAudioPort(portType, 0, &portHandle) == dsERR_NONE && portHandle == handle) {
+                return portType;
             }
-            DEBUG_LOG("Audio handle validated: handle=%d type=%d index=%d",
-                handle, static_cast<int>(resolvedPort.audioPortType), resolvedPort.audioPortIndex);
         }
-        return resolved;
+
+        return dsAUDIOPORT_TYPE_MAX;
     }
 
 #ifdef DS_AUDIO_SETTINGS_PERSISTENCE
@@ -530,13 +491,7 @@ public:
             if (ret != dsERR_NONE) {
                 DSLOG_ERR("dsAudioPortInit failed with error: %d", ret);
             } else {
-                {
-                    std::lock_guard<std::mutex> lock(_audioPortHandleMutex);
-                    _audioPortHandleCache.Clear();
-                    // A failed build stays unavailable and is retried by the next handle lookup.
-                    populateAudioPortHandleCacheLocked();
-                    _isInitialized = true;
-                }
+                _isInitialized = true;
                 DSLOG_INFO("Audio platform initialized successfully");
 #ifdef DS_AUDIO_SETTINGS_PERSISTENCE
                 startAudioLevelPersistThread();
@@ -565,12 +520,7 @@ public:
         // the dispatch/notify functions use, which drains any invocation already
         // in flight before this instance is destroyed.
         if (_isInitialized) {
-            {
-                std::lock_guard<std::mutex> lock(_audioPortHandleMutex);
-                _isInitialized = false;
-                _audioPortHandleCache.Clear();
-                DSLOG_INFO("Audio handle cache invalidated before HAL termination");
-            }
+            _isInitialized = false;
             try {
                 dsError_t ret = dsAudioPortTerm();
                 if (ret != dsERR_NONE) {
@@ -791,10 +741,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             int dsCapabilities;
             
             // Use resolve function for dsGetAudioCapabilities
@@ -836,10 +783,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             int dsCapabilities;
             dsError_t ret = dsGetMS12Capabilities(dsHandle, &dsCapabilities);
             if (ret == dsERR_NONE) {
@@ -907,10 +851,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // No dsGetAudioEncoding HAL API exists; encoding is derived from stereo mode (mirrors dsAudio.c _dsGetEncoding)
             dsAudioStereoMode_t stereoMode = dsAUDIO_STEREO_UNKNOWN;
             dsError_t ret = dsGetStereoMode(dsHandle, &stereoMode);
@@ -956,10 +897,7 @@ public:
 
         // Derive supported compressions from dsGetAudioCapabilities — no lib32-devicesettings dependency.
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // Resolve dsGetAudioCapabilities via dlopen (same pattern as all other HAL calls).
             typedef dsError_t (*dsGetAudioCapabilities_t)(intptr_t handle, int* capabilities);
             static dsGetAudioCapabilities_t dsGetAudioCapabilitiesFunc = 0;
@@ -1015,10 +953,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             int dsCompression;
             
             // Use resolve function for dsGetAudioCompression
@@ -1060,10 +995,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // Use resolve function for dsSetAudioCompression
             typedef dsError_t (*dsSetAudioCompression_t)(intptr_t handle, int compression);
             static dsSetAudioCompression_t dsSetAudioCompressionFunc = 0;
@@ -1105,17 +1037,9 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioPortType_t portType = dsAUDIOPORT_TYPE_MAX;
-            int32_t portIndex = -1;
-            if (!resolveAudioPortHandle(handle, dsHandle, &portType, &portIndex)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
-            if (portIndex != 0) {
-                DSLOG_ERR("SetAudioLevel unsupported for type=%d index=%d: volume state supports index 0 only",
-                    portType, portIndex);
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            portType = getAudioPortType(dsHandle);
             // Use resolve function for dsSetAudioLevel
             typedef dsError_t (*dsSetAudioLevel_t)(intptr_t handle, float level);
             static dsSetAudioLevel_t dsSetAudioLevelFunc = 0;
@@ -1195,17 +1119,9 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioPortType_t portType = dsAUDIOPORT_TYPE_MAX;
-            int32_t portIndex = -1;
-            if (!resolveAudioPortHandle(handle, dsHandle, &portType, &portIndex)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
-            if (portIndex != 0) {
-                DSLOG_ERR("GetAudioLevel unsupported for type=%d index=%d: volume state supports index 0 only",
-                    portType, portIndex);
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            portType = getAudioPortType(dsHandle);
             float dsLevel;
 
             // Use resolve function for dsGetAudioLevel
@@ -1248,11 +1164,9 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioPortType_t portType = dsAUDIOPORT_TYPE_MAX;
-            if (!resolveAudioPortHandle(handle, dsHandle, &portType)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            portType = getAudioPortType(dsHandle);
             // Use resolve function for dsSetAudioGain
             typedef dsError_t (*dsSetAudioGain_t)(intptr_t handle, float gainLevel);
             static dsSetAudioGain_t dsSetAudioGainFunc = 0;
@@ -1299,10 +1213,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             float dsGain;
             
             // Use resolve function for dsGetAudioGain
@@ -1344,11 +1255,9 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioPortType_t portType = dsAUDIOPORT_TYPE_MAX;
-            if (!resolveAudioPortHandle(handle, dsHandle, &portType)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            portType = getAudioPortType(dsHandle);
             // dsAudio.c: when unmuting SPEAKER port, restore ducking level first
             if (!mute && portType == dsAUDIOPORT_TYPE_SPEAKER) {
                 if (setAudioDuckingAudioLevel(dsHandle) != WPEFramework::Core::ERROR_NONE) {
@@ -1392,11 +1301,9 @@ public:
         }
         
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioPortType_t portType = dsAUDIOPORT_TYPE_MAX;
-            if (!resolveAudioPortHandle(handle, dsHandle, &portType)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            portType = getAudioPortType(dsHandle);
             bool dsMuted;
             
             // Use resolve function for dsIsAudioMute
@@ -1458,10 +1365,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             int32_t volume = 0;
             bool portEnabled = false;
             
@@ -1551,11 +1455,9 @@ public:
         }
         
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioPortType_t portType = dsAUDIOPORT_TYPE_MAX;
-            if (!resolveAudioPortHandle(handle, dsHandle, &portType)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            portType = getAudioPortType(dsHandle);
             dsAudioStereoMode_t dsMode = dsAUDIO_STEREO_UNKNOWN;
             dsError_t ret = dsERR_NONE;
 
@@ -1593,11 +1495,9 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioPortType_t dsPortType = dsAUDIOPORT_TYPE_MAX;
-            if (!resolveAudioPortHandle(handle, dsHandle, &dsPortType)) {
-                return WPEFramework::Core::ERROR_BAD_REQUEST;
-            }
+            dsPortType = getAudioPortType(dsHandle);
             dsAudioStereoMode_t dsMode = convertToDS(mode);
 
             if (dsPortType == dsAUDIOPORT_TYPE_MAX) {
@@ -2063,10 +1963,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             bool dsConnected;
             
             // dsAudio.c uses dsAudioOutIsConnected (not dsIsAudioPortEnabled)
@@ -2108,11 +2005,8 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // Zero requests the host capability rather than a port capability.
-            if (handle != 0 && !resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
             // dsAtmosCapability_t should be dsATMOSCapability_t
             dsATMOSCapability_t dsCapability;
             
@@ -2191,10 +2085,7 @@ public:
     uint32_t IsAudioPortEnabled(const int32_t handle, bool &enabled) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             bool portEnabled = false;
             
             // Use resolve function for dsIsAudioPortEnabled
@@ -2236,11 +2127,9 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioPortType_t portType = dsAUDIOPORT_TYPE_MAX;
-            if (!resolveAudioPortHandle(handle, dsHandle, &portType)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            portType = getAudioPortType(dsHandle);
 
             // Special handling for SPEAKER port - manage audio ducking level
             if (portType == dsAUDIOPORT_TYPE_SPEAKER) {
@@ -2362,10 +2251,7 @@ public:
     uint32_t GetSupportedARCTypes(const int32_t handle, int32_t &types) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             int arcTypes = 0;
             
             // Use resolve function for dsGetSupportedARCTypes
@@ -2406,10 +2292,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // dsAudio.c uses dsAudioSetSAD (not dsSetSAD)
             typedef dsError_t (*dsAudioSetSAD_t)(intptr_t handle, dsAudioSADList_t sad_list);
             static dsAudioSetSAD_t dsAudioSetSADFunc = 0;
@@ -2461,10 +2344,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioARCStatus_t dsARCStatus;
             dsARCStatus.type = static_cast<dsAudioARCTypes_t>(arcStatus.arcType);
             dsARCStatus.status = arcStatus.status;
@@ -2576,10 +2456,7 @@ public:
     uint32_t IsAudioMSDecoded(const int32_t handle, bool &hasms11Decode) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             bool ms11Decoded = false;
             
             // Use resolve function for dsIsAudioMSDecode
@@ -2615,10 +2492,7 @@ public:
     uint32_t IsAudioMS12Decoded(const int32_t handle, bool &hasms12Decode) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             bool ms12Decoded = false;
             dsError_t dsResult = dsIsAudioMS12Decode(dsHandle, &ms12Decoded);
             if (dsResult == dsERR_NONE) {
@@ -2643,10 +2517,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             bool leEnabled;
             // Use resolve function for dsGetLEConfig
             typedef dsError_t (*dsGetLEConfig_t)(intptr_t handle, bool* enabled);
@@ -2681,10 +2552,7 @@ public:
     uint32_t EnableAudioLEConfig(const int32_t handle, const bool enable) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // dsAudio.c uses dsEnableLEConfig(dsHandle, enable) — NOT dsEnableMS12Config
             typedef dsError_t (*dsEnableLEConfig_t)(intptr_t handle, const bool enable);
             static dsEnableLEConfig_t dsEnableLEConfigFunc = nullptr;
@@ -2719,11 +2587,9 @@ public:
     uint32_t SetAudioDelay(const int32_t handle, const uint32_t audioDelay) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioPortType_t _portType = dsAUDIOPORT_TYPE_MAX;
-            if (!resolveAudioPortHandle(handle, dsHandle, &_portType)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            _portType = getAudioPortType(dsHandle);
             // Use resolve function for dsSetAudioDelay
             typedef dsError_t (*dsSetAudioDelay_t)(intptr_t handle, uint32_t audioDelay);
             static dsSetAudioDelay_t dsSetAudioDelayFunc = 0;
@@ -2771,11 +2637,9 @@ public:
     uint32_t GetAudioDelay(const int32_t handle, uint32_t &audioDelay) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioPortType_t _portType = dsAUDIOPORT_TYPE_MAX;
-            if (!resolveAudioPortHandle(handle, dsHandle, &_portType)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            _portType = getAudioPortType(dsHandle);
             // dsAudio.c _dsGetAudioDelay never calls a HAL getter; it always reads the
             // persisted value via dsGetAudioDelayInternal(). Mirror that exactly here.
             audioDelay = getAudioDelayInternal(_portType);
@@ -2796,10 +2660,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             typedef dsError_t (*dsSetAudioDelayOffset_t)(intptr_t handle, uint32_t delayOffset);
             static dsSetAudioDelayOffset_t dsSetAudioDelayOffsetFunc = 0;
             if (dsSetAudioDelayOffsetFunc == 0) {
@@ -2837,10 +2698,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             uint32_t dsOffset;
             
             typedef dsError_t (*dsGetAudioDelayOffset_t)(intptr_t handle, uint32_t* delayOffset);
@@ -2876,10 +2734,7 @@ public:
     uint32_t SetAudioCompression(const int32_t handle, const int32_t compressionLevel) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // Use resolve function for dsSetAudioCompression
             typedef dsError_t (*dsSetAudioCompression_t)(intptr_t handle, int compression);
             static dsSetAudioCompression_t dsSetAudioCompressionFunc = 0;
@@ -2915,10 +2770,7 @@ public:
     uint32_t GetAudioCompression(const int32_t handle, int32_t &compressionLevel) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             int compression = 0;
             // Use resolve function for dsGetAudioCompression
             typedef dsError_t (*dsGetAudioCompression_t)(intptr_t handle, int* compression);
@@ -2958,10 +2810,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // Use resolve function for dsSetDialogEnhancement
             typedef dsError_t (*dsSetDialogEnhancement_t)(intptr_t handle, int level);
             static dsSetDialogEnhancement_t dsSetDialogEnhancementFunc = 0;
@@ -2998,10 +2847,7 @@ public:
     uint32_t GetAudioDialogEnhancement(const int32_t handle, int32_t &level) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             int dialogLevel = 0;
             // Use resolve function for dsGetDialogEnhancement
             typedef dsError_t (*dsGetDialogEnhancement_t)(intptr_t handle, int* level);
@@ -3036,10 +2882,7 @@ public:
     uint32_t SetAudioDolbyVolumeMode(const int32_t handle, const bool enable) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // Use resolve function for dsSetDolbyVolumeMode
             typedef dsError_t (*dsSetDolbyVolumeMode_t)(intptr_t handle, bool enable);
             static dsSetDolbyVolumeMode_t dsSetDolbyVolumeModeFunc = 0;
@@ -3075,10 +2918,7 @@ public:
     uint32_t GetAudioDolbyVolumeMode(const int32_t handle, bool &enabled) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             bool dolbyMode = false;
             // Use resolve function for dsGetDolbyVolumeMode
             typedef dsError_t (*dsGetDolbyVolumeMode_t)(intptr_t handle, bool* mode);
@@ -3113,10 +2953,7 @@ public:
     uint32_t SetAudioIntelligentEqualizerMode(const int32_t handle, const int32_t mode) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // Use resolve function for dsSetIntelligentEqualizerMode
             typedef dsError_t (*dsSetIntelligentEqualizerMode_t)(intptr_t handle, int mode);
             static dsSetIntelligentEqualizerMode_t dsSetIntelligentEqualizerModeFunc = 0;
@@ -3152,10 +2989,7 @@ public:
     uint32_t GetAudioIntelligentEqualizerMode(const int32_t handle, int32_t &mode) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             int eqMode = 0;
             // Use resolve function for dsGetIntelligentEqualizerMode
             typedef dsError_t (*dsGetIntelligentEqualizerMode_t)(intptr_t handle, int* mode);
@@ -3195,10 +3029,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsVolumeLeveller_t dsVolLeveller;
             dsVolLeveller.mode = static_cast<int>(volumeLeveller.mode);
             dsVolLeveller.level = static_cast<int>(volumeLeveller.level);
@@ -3242,10 +3073,7 @@ public:
     uint32_t GetAudioVolumeLeveller(const int32_t handle, WPEFramework::Exchange::IDeviceSettingsAudio::VolumeLeveller &volumeLeveller) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsVolumeLeveller_t volLeveller;
             // Use resolve function for dsGetVolumeLeveller
             typedef dsError_t (*dsGetVolumeLeveller_t)(intptr_t handle, dsVolumeLeveller_t* leveller);
@@ -3286,10 +3114,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // Use resolve function for dsSetBassEnhancer
             typedef dsError_t (*dsSetBassEnhancer_t)(intptr_t handle, int boost);
             static dsSetBassEnhancer_t dsSetBassEnhancerFunc = 0;
@@ -3325,10 +3150,7 @@ public:
     uint32_t GetAudioBassEnhancer(const int32_t handle, int32_t &boost) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             int bassBoost = 0;
             // Use resolve function for dsGetBassEnhancer
             typedef dsError_t (*dsGetBassEnhancer_t)(intptr_t handle, int* boost);
@@ -3367,10 +3189,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // Use resolve function for dsEnableSurroundDecoder
             typedef dsError_t (*dsEnableSurroundDecoder_t)(intptr_t handle, bool enable);
             static dsEnableSurroundDecoder_t dsEnableSurroundDecoderFunc = 0;
@@ -3406,10 +3225,7 @@ public:
     uint32_t IsAudioSurroudDecoderEnabled(const int32_t handle, bool &enabled) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             bool decoderEnabled = false;
             // Use resolve function for dsIsSurroundDecoderEnabled
             typedef dsError_t (*dsIsSurroundDecoderEnabled_t)(intptr_t handle, bool* enabled);
@@ -3448,10 +3264,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // Use resolve function for dsSetDRCMode
             typedef dsError_t (*dsSetDRCMode_t)(intptr_t handle, int mode);
             static dsSetDRCMode_t dsSetDRCModeFunc = 0;
@@ -3487,10 +3300,7 @@ public:
     uint32_t GetAudioDRCMode(const int32_t handle, int32_t &drcMode) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             int mode = 0;
             // Use resolve function for dsGetDRCMode
             typedef dsError_t (*dsGetDRCMode_t)(intptr_t handle, int* mode);
@@ -3529,10 +3339,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsSurroundVirtualizer_t dsSurVirtualizer;
             dsSurVirtualizer.mode = static_cast<int>(surroundVirtualizer.mode);
             dsSurVirtualizer.boost = surroundVirtualizer.boost;
@@ -3577,10 +3384,7 @@ public:
     uint32_t GetAudioSurroudVirtualizer(const int32_t handle, WPEFramework::Exchange::IDeviceSettingsAudio::SurroundVirtualizer &surroundVirtualizer) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsSurroundVirtualizer_t virtualizer;
             // Use resolve function for dsGetSurroundVirtualizer
             typedef dsError_t (*dsGetSurroundVirtualizer_t)(intptr_t handle, dsSurroundVirtualizer_t* virtualizer);
@@ -3621,10 +3425,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // Use resolve function for dsSetMISteering
             typedef dsError_t (*dsSetMISteering_t)(intptr_t handle, bool enable);
             static dsSetMISteering_t dsSetMISteeringFunc = 0;
@@ -3660,10 +3461,7 @@ public:
     uint32_t GetAudioMISteering(const int32_t handle, bool &enable) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             bool miSteering = false;
             // Use resolve function for dsGetMISteering
             typedef dsError_t (*dsGetMISteering_t)(intptr_t handle, bool* steering);
@@ -3697,10 +3495,7 @@ public:
     uint32_t SetAudioGraphicEqualizerMode(const int32_t handle, const int32_t mode) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // Use resolve function for dsSetGraphicEqualizerMode
             typedef dsError_t (*dsSetGraphicEqualizerMode_t)(intptr_t handle, int mode);
             static dsSetGraphicEqualizerMode_t dsSetGraphicEqualizerModeFunc = 0;
@@ -3736,10 +3531,7 @@ public:
     uint32_t GetAudioGraphicEqualizerMode(const int32_t handle, int32_t &mode) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             int eqMode = 0;
             // Use resolve function for dsGetGraphicEqualizerMode
             typedef dsError_t (*dsGetGraphicEqualizerMode_t)(intptr_t handle, int* mode);
@@ -3775,10 +3567,7 @@ public:
         ENTRY_LOG;
         ms12ProfileList = nullptr;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // dsAudio.c: _dsGetMS12AudioProfileList resolves and calls dsGetMS12AudioProfileList
             typedef dsError_t (*dsGetMS12AudioProfileList_t)(intptr_t handle, dsMS12AudioProfileList_t* profiles);
             static dsGetMS12AudioProfileList_t dsGetMS12AudioProfileListFunc = 0;
@@ -3837,10 +3626,7 @@ public:
     uint32_t GetAudioMS12Profile(const int32_t handle, string &profile) override {
         ENTRY_LOG;
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             char profileStr[256] = {0};
             dsError_t dsResult = dsGetMS12AudioProfile(dsHandle, profileStr);
             if (dsResult == dsERR_NONE) {
@@ -3865,10 +3651,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsError_t ret = dsSetMS12AudioProfile(dsHandle, profile.c_str());
             if (ret == dsERR_NONE) {
                 DSLOG_INFO("success: handle=%d, profile=%s", handle, profile.c_str());
@@ -3900,7 +3683,7 @@ public:
         try {
             // Mixer levels are not port specific; legacy DS manager always passes a NULL handle to the HAL
             (void)handle;
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioInput_t dsInput = static_cast<dsAudioInput_t>(audioInput);
             
             typedef dsError_t (*dsSetAudioMixerLevels_t)(intptr_t handle, dsAudioInput_t input, int32_t level);
@@ -3945,10 +3728,7 @@ public:
         // It orchestrates dsSetDialogEnhancement/dsSetBassEnhancer/dsSetVolumeLeveller/dsSetSurroundVirtualizer.
 #ifdef DS_AUDIO_SETTINGS_PERSISTENCE
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             std::string _AProfile("Off");
             try { _AProfile = device::HostPersistence::getInstance().getProperty("audio.MS12Profile"); }
             catch(...) { try { _AProfile = device::HostPersistence::getInstance().getDefaultProperty("audio.MS12Profile"); } catch(...) { _AProfile = "Off"; } }
@@ -4069,10 +3849,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // dsAudio.c: _resetDialogEnhancerLevel reads default, calls dsSetDialogEnhancement, persists
             typedef dsError_t (*dsSetDialogEnhancement_t)(intptr_t handle, int enhancerLevel);
             static dsSetDialogEnhancement_t dsSetDialogEnhancementFunc = 0;
@@ -4119,10 +3896,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // dsAudio.c: _resetBassEnhancer reads default, calls dsSetBassEnhancer, persists
             typedef dsError_t (*dsSetBassEnhancer_t)(intptr_t handle, int boost);
             static dsSetBassEnhancer_t dsSetBassEnhancerFunc = 0;
@@ -4169,10 +3943,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // dsAudio.c: _resetSurroundVirtualizer reads defaults for mode+boost, calls dsSetSurroundVirtualizer, persists
             typedef dsError_t (*dsSetSurroundVirtualizer_t)(intptr_t handle, dsSurroundVirtualizer_t virtualizer);
             static dsSetSurroundVirtualizer_t dsSetSurroundVirtualizerFunc = 0;
@@ -4225,10 +3996,7 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
-            if (!resolveAudioPortHandle(handle, dsHandle)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             // dsAudio.c: _resetVolumeLeveller reads defaults for mode+level, calls dsSetVolumeLeveller, persists
             typedef dsError_t (*dsSetVolumeLeveller_t)(intptr_t handle, dsVolumeLeveller_t volLeveller);
             static dsSetVolumeLeveller_t dsSetVolumeLevellerFunc = 0;
@@ -4309,11 +4077,9 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioPortType_t portType = dsAUDIOPORT_TYPE_MAX;
-            if (!resolveAudioPortHandle(handle, dsHandle, &portType)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            portType = getAudioPortType(dsHandle);
             /* Mirrors _dsGetStereoAuto: returns current runtime auto-state only, no persistence path. */
             autoMode = isStereoAutoEnabled(portType) ? 1 : 0;
             DSLOG_INFO("success: handle=%d, autoMode=%d", handle, autoMode);
@@ -4334,11 +4100,9 @@ public:
         }
 
         try {
-            intptr_t dsHandle = 0;
+            intptr_t dsHandle = static_cast<intptr_t>(handle);
             dsAudioPortType_t portType = dsAUDIOPORT_TYPE_MAX;
-            if (!resolveAudioPortHandle(handle, dsHandle, &portType)) {
-                return WPEFramework::Core::ERROR_GENERAL;
-            }
+            portType = getAudioPortType(dsHandle);
             // Handle persistence similar to dsAudio.c _dsSetStereoAuto implementation
             if (persist) {
                 switch (portType) {
