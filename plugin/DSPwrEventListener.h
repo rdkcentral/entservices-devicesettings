@@ -19,6 +19,8 @@
 
 #pragma once
 
+#include "Module.h"
+
 #include <queue>
 #include <atomic>
 #include <vector>
@@ -27,7 +29,6 @@
 #include <interfaces/IPowerManager.h>
 #include <wpeframework/helpers/PowerManagerInterface.h>
 #include <wpeframework/helpers/DeviceSettingsInterface.h>
-#include "Module.h"
 
 #include "DeviceSettingsImplementation.h"
 #include "DeviceSettingsTypes.h"
