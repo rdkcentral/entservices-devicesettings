@@ -654,6 +654,10 @@ public:
 
     void getDynamicAutoLatencyConfig()
     {
+#if defined(RDK_SERVICE_L2_TEST)
+        isDalsEnabled = false;
+        return;
+#else
         RFC_ParamData_t param = {0};
         WDMP_STATUS status = getRFCParameter((char*)"dssrv", TVSETTINGS_DALS_RFC_PARAM, &param);
         DSLOG_INFO("DALS Feature Enable = [ %s ]", param.value);
@@ -664,6 +668,7 @@ public:
         else {
             DSLOG_ERR("Fetching RFC for DALS failed or DALS is disabled: %d", status);
         }
+#endif
     }
 
     // Missing functions from dsHdmiIn.c
