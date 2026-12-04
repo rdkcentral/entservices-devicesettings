@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cctype>
 #include <functional>
+#include <mutex>
 #include <iostream>
 #include <cstring>
 #include <dlfcn.h>
@@ -60,11 +61,6 @@ class dVideoDeviceImpl : public hal::dVideoDevice::IPlatform {
     // delete copy constructor and assignment operator
     dVideoDeviceImpl(const dVideoDeviceImpl&) = delete;
     dVideoDeviceImpl& operator=(const dVideoDeviceImpl&) = delete;
-
-    void toHalVideoDeviceHandle(const int32_t handle, intptr_t& halHandle) const
-    {
-        halHandle = static_cast<intptr_t>(handle);
-    }
 
 public:
     dVideoDeviceImpl()
@@ -173,8 +169,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, zoomSetting=%d", handle, static_cast<int>(zoomSetting));
-        intptr_t halHandle = 0;
-        toHalVideoDeviceHandle(handle, halHandle);
         
         // Convert VideoDeviceZoom to dsVideoZoom_t
         dsVideoZoom_t dsZoom = convertVideoDeviceZoom(zoomSetting);
@@ -184,7 +178,7 @@ public:
             // and still persists, caches and notifies the setting, so a HAL failure is only logged here.
             if (dsZoom == dsVIDEO_ZOOM_NONE) {
                 DSLOG_INFO("Call Zoom setting NONE");
-                dsError_t eError = dsSetDFC(halHandle, dsZoom);
+                dsError_t eError = dsSetDFC(handle, dsZoom);
                 if (eError != dsERR_NONE) {
                     DSLOG_WARN(" dsSetDFC returned error: %d, ignoring", eError);
                 }
@@ -198,7 +192,7 @@ public:
                 DSLOG_INFO(" SUCCESS (NONE)");
             } else if (dsZoom == dsVIDEO_ZOOM_FULL) {
                 DSLOG_INFO("Call Zoom setting FULL");
-                dsError_t eError = dsSetDFC(halHandle, dsZoom);
+                dsError_t eError = dsSetDFC(handle, dsZoom);
                 if (eError != dsERR_NONE) {
                     DSLOG_WARN(" dsSetDFC returned error: %d, ignoring", eError);
                 }
@@ -212,7 +206,7 @@ public:
                 DSLOG_INFO(" SUCCESS (FULL)");
             } else if (dsZoom == dsVIDEO_ZOOM_16_9_ZOOM) {
                 DSLOG_INFO("Call Zoom setting dsVIDEO_ZOOM_16_9_ZOOM");
-                dsError_t eError = dsSetDFC(halHandle, dsZoom);
+                dsError_t eError = dsSetDFC(handle, dsZoom);
                 if (eError != dsERR_NONE) {
                     DSLOG_WARN(" dsSetDFC returned error: %d, ignoring", eError);
                 }
@@ -248,8 +242,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
-        intptr_t halHandle = 0;
-        toHalVideoDeviceHandle(handle, halHandle);
         
         // Return the cached zoom setting
         zoomSetting = convertDSVideoZoom(srv_dfc);
@@ -263,8 +255,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
-        intptr_t halHandle = 0;
-        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetHDRCapabilitiesFunc_t)(intptr_t handle, int *capabilities);
         static dsGetHDRCapabilitiesFunc_t func = 0;
@@ -279,7 +269,7 @@ public:
         
         if ((0 != func) && (false == force_disable_hdr)) {
             int dsCapabilities = 0;
-            dsError_t eError = func(halHandle, &dsCapabilities);
+            dsError_t eError = func(handle, &dsCapabilities);
             if (eError == dsERR_NONE) {
                 capabilities = static_cast<int32_t>(dsCapabilities);
                 retCode = WPEFramework::Core::ERROR_NONE;
@@ -300,8 +290,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
-        intptr_t halHandle = 0;
-        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetSupportedVideoCodingFormatsFunc_t)(intptr_t handle, unsigned int *supported_formats);
         static dsGetSupportedVideoCodingFormatsFunc_t func = 0;
@@ -316,7 +304,7 @@ public:
         
         if (0 != func) {
             unsigned int dsFormats = 0;
-            dsError_t eError = func(halHandle, &dsFormats);
+            dsError_t eError = func(handle, &dsFormats);
             if (eError == dsERR_NONE) {
                 supportedFormats = static_cast<int32_t>(dsFormats);
                 retCode = WPEFramework::Core::ERROR_NONE;
@@ -337,8 +325,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, videoCodec=%d", handle, static_cast<int>(videoCodec));
-        intptr_t halHandle = 0;
-        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetVideoCodecInfoFunc_t)(intptr_t handle, dsVideoCodingFormat_t codec, dsVideoCodecInfo_t * info);
         static dsGetVideoCodecInfoFunc_t func = 0;
@@ -354,7 +340,7 @@ public:
         if (0 != func) {
             dsVideoCodingFormat_t dsFormat = convertVideoCodecToDSFormat(videoCodec);
             dsVideoCodecInfo_t info;
-            dsError_t eError = func(halHandle, dsFormat, &info);
+            dsError_t eError = func(handle, dsFormat, &info);
             if (eError == dsERR_NONE) {
                 // Convert dsVideoCodecInfo_t to iterator
                 codecInfo = createCodecInfoIterator(info);
@@ -375,8 +361,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, disable=%s", handle, disable ? "true" : "false");
-        intptr_t halHandle = 0;
-        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsDisableHDRSupportFunc_t)(intptr_t handle, bool enable);
         static dsDisableHDRSupportFunc_t func = 0;
@@ -392,7 +376,7 @@ public:
         retCode = WPEFramework::Core::ERROR_NONE;
         
         if (0 != func) {
-            dsError_t eError = func(halHandle, disable);
+            dsError_t eError = func(handle, disable);
             if (eError != dsERR_NONE) {
                 retCode = WPEFramework::Core::ERROR_GENERAL;
                 DSLOG_ERR(" dsForceDisableHDRSupport failed with error: %d", eError);
@@ -415,8 +399,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, frfmode=%d", handle, frfmode);
-        intptr_t halHandle = 0;
-        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsSetFRFModeFunc_t)(intptr_t handle, int frfmode);
         static dsSetFRFModeFunc_t func = 0;
@@ -430,7 +412,7 @@ public:
         }
         
         if (0 != func) {
-            dsError_t eError = func(halHandle, frfmode);
+            dsError_t eError = func(handle, frfmode);
             if (eError == dsERR_NONE) {
                 retCode = WPEFramework::Core::ERROR_NONE;
                 DSLOG_INFO(" SUCCESS");
@@ -446,8 +428,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
-        intptr_t halHandle = 0;
-        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetFRFModeFunc_t)(intptr_t handle, int *frfmode);
         static dsGetFRFModeFunc_t func = 0;
@@ -462,7 +442,7 @@ public:
         
         if (0 != func) {
             int dsFrfMode = 0;
-            dsError_t eError = func(halHandle, &dsFrfMode);
+            dsError_t eError = func(handle, &dsFrfMode);
             if (eError == dsERR_NONE) {
                 frfmode = static_cast<int32_t>(dsFrfMode);
                 retCode = WPEFramework::Core::ERROR_NONE;
@@ -479,8 +459,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
-        intptr_t halHandle = 0;
-        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsGetCurrentDisframerateFunc_t)(intptr_t handle, char *framerate);
         static dsGetCurrentDisframerateFunc_t func = 0;
@@ -495,7 +473,7 @@ public:
         
         if (0 != func) {
             char dsFramerate[32] = "";
-            dsError_t eError = func(halHandle, dsFramerate);
+            dsError_t eError = func(handle, dsFramerate);
             if (eError == dsERR_NONE) {
                 framerate = string(dsFramerate);
                 retCode = WPEFramework::Core::ERROR_NONE;
@@ -512,8 +490,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, framerate=%s", handle, framerate.c_str());
-        intptr_t halHandle = 0;
-        toHalVideoDeviceHandle(handle, halHandle);
         
         typedef dsError_t (*dsSetDisplayframerateFunc_t)(intptr_t handle, char *frfmode);
         static dsSetDisplayframerateFunc_t func = 0;
@@ -542,7 +518,7 @@ public:
             strncpy(dsFramerate, framerate.c_str(), sizeof(dsFramerate) - 1);
             dsFramerate[sizeof(dsFramerate) - 1] = '\0';
             
-            result = func(halHandle, dsFramerate);
+            result = func(handle, dsFramerate);
             if (result == dsERR_NONE) {
                 retCode = WPEFramework::Core::ERROR_NONE;
                 DSLOG_INFO(" SUCCESS");

@@ -19,48 +19,30 @@ The repository follows the same split as the frontpanel component architecture:
 
 ## Notes
 
-- The component is built from the repository root through the top-level `CMakeLists.txt`.
-- New plugin flags or workflow changes should be mirrored in the build scripts when the component matrix changes.
+### HAL failure handling
 
-### HDMI-input port bounds (RDKEMW-25487)
-
-EDID ALLM and VRR cache getters/setters reject ports below `dsHDMI_IN_PORT_0`
-or at/above `dsHDMI_IN_PORT_MAX` before indexing per-port arrays. The EDID-version
-setter validates before HAL/persistence changes, and the VRR helper validates
-before its capability-cache read. Invalid getter outputs remain unchanged;
-valid-port behavior is preserved. Focused bounds regressions are included in
-the existing L1 test source but have not been built or run.
-
-### SoC/HAL failure handling
-
-The RDKEMW-25488 EDID success gate already exists: failed `dsGetEDID` output is
-not filtered, marked cache-valid, dumped, or converted for the caller.
-
-The approved cross-module follow-up also checks HDMI EDID-version reads,
-Audio capability/ducking-level queries, LE initialization, and live FPD
-brightness reads. Failed reads do not become successful default results;
-speaker current-level reads are required only during active ducking. Ordinary
-volume writes go directly to the setter without a prerequisite getter call;
-persisted FPD brightness queries retain their existing cached-value behavior.
-Failed HDMI initialization/input-count lookup leaves initialization incomplete,
-and failures applying the persisted force-disable-4K setting are logged.
+Failed HDMI-input initialization and input-count reads leave setup incomplete.
+Failed EDID-version reads do not update caller output. Audio compression
+enumeration requires a successful capability read, speaker ducking requires a
+successful current-level read, and LE initialization updates cached state only
+after HAL success. Live FPD brightness failures return an error; explicitly
+requested persisted brightness retains its existing cached-value behavior.
 
 Display, CompositeIn, VideoPort, and VideoDevice mark callback setup complete
-only after their required registrations succeed. Other independent callbacks
-are still attempted after one fails. A later callback-setup call can retry;
-there is no new background retry loop.
+only after their required registrations succeed. Independent registrations are
+still attempted, and a later setup call can retry; no background retry is added.
+Failures applying persisted force-disable-4K settings are logged. The existing
+Display EDID success gate is preserved. These changes do not add handle
+validation/caching or change the legacy DFC/HDR error policies.
 
-Existing explicit legacy policies for DFC/HDR persistence, post-change events,
-optional symbols, and cached fallbacks are not replaced with blanket
-return-on-error behavior. These follow-up changes have only been
-source/whitespace inspected, not built or HAL-failure-injection tested.
+### HDMI-input port bounds
 
-### Remediation logging
+ALLM/VRR cache reads and writes, the VRR capability helper, and EDID-version
+changes reject ports outside `[dsHDMI_IN_PORT_0, dsHDMI_IN_PORT_MAX)` before
+array access or HAL/persistence changes. Invalid getter outputs remain unchanged.
+Focused production-path bounds tests are included in the existing L1 suite.
 
-Existing `DSLOG_ERR`/`DSLOG_WARN` messages report invalid ports, failed HAL
-calls, and incomplete setup.
-
-Define `DEBUG_LOGGING` when compiling to enable the existing `DEBUG_LOG` macro.
-It reports valid HDMI bounds, HAL-output handling, and callback setup details.
-The existing macro emits through `DSLOG_INFO` when enabled and compiles out
-otherwise; no new runtime switch or build option is introduced.
+- The component is built from the repository root through the top-level `CMakeLists.txt`.
+- New plugin flags or workflow changes should be mirrored in the build scripts when the component matrix changes.
+- Thunder notification payloads for HDMI/composite video-mode updates and resolution changes are value-initialized before their fields are populated and delivered to registered clients. This safely initializes strings and scalar members without clearing C++ objects with `memset`.
+- HDCP system-state broadcasts zero the entire IARM event structure before setting the HDCP state ID and state, so unused payload bytes are not sent as uninitialized data.

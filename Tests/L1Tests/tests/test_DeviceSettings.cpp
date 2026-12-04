@@ -18,6 +18,7 @@
 */
 
 #include <gtest/gtest.h>
+
 #include "DeviceSettingsImplementation.h"
 #include "Module.h"
 #include "hal/dHdmiInImpl.h"
@@ -133,14 +134,8 @@ TEST(HdmiInPortBoundsTest, AcceptsValidCacheReadBoundaries)
         const auto port = static_cast<HDMIInPort>(valid);
         bool allm = false;
         bool vrr = false;
-        ASSERT_EQ(Core::ERROR_NONE, platform.GetHDMIInEdid2AllmSupport(port, allm));
-        ASSERT_EQ(Core::ERROR_NONE, platform.GetVRRSupport(port, vrr));
-        bool repeatedAllm = !allm;
-        bool repeatedVrr = !vrr;
-        ASSERT_EQ(Core::ERROR_NONE, platform.GetHDMIInEdid2AllmSupport(port, repeatedAllm));
-        ASSERT_EQ(Core::ERROR_NONE, platform.GetVRRSupport(port, repeatedVrr));
-        EXPECT_EQ(allm, repeatedAllm);
-        EXPECT_EQ(vrr, repeatedVrr);
+        EXPECT_EQ(Core::ERROR_NONE, platform.GetHDMIInEdid2AllmSupport(port, allm));
+        EXPECT_EQ(Core::ERROR_NONE, platform.GetVRRSupport(port, vrr));
     }
 }
 

@@ -33,7 +33,6 @@
  */
 
 #include "DeviceSettingsTypes.h"
-#include <cstddef>
 #include <vector>
 
 namespace DeviceSettingsHAL {

@@ -161,7 +161,6 @@ public:
                 static_cast<int>(dsHDMI_IN_PORT_MAX));
             return false;
         }
-        DEBUG_LOG("HDMI input port bounds validated: port=%d", static_cast<int>(port));
         return true;
     }
 
@@ -208,8 +207,6 @@ public:
             return dsERR_INVALID_PARAM;
         }
         if (!m_hdmiPortVrrCaps[iHdmiPort]) {
-            DEBUG_LOG("HDMI input VRR update skipped: port=%d has no VRR capability",
-                static_cast<int>(iHdmiPort));
             return dsERR_OPERATION_NOT_SUPPORTED;
         }
         typedef dsError_t (*dsHdmiInSetVRRSupport_t)(dsHdmiInPort_t iHdmiPort, bool vrrSupport);
@@ -800,7 +797,7 @@ public:
         DSLOG_INFO("DS_OnHDMIInVideoModeUpdateEvent event Received: port=%d", port); // adjust as needed
         DSLOG_INFO("Video Mode: %s pixelResolution %d aspectRatio %d stereoScopicMode %d frameRate %d", videoPortResolution.name, videoPortResolution.pixelResolution, videoPortResolution.aspectRatio, videoPortResolution.stereoScopicMode, videoPortResolution.frameRate);
 
-        HDMIVideoPortResolution res;
+        HDMIVideoPortResolution res{};
         res.name              = std::string(videoPortResolution.name);
         res.pixelResolution   = static_cast<HDMIInVideoResolution>(videoPortResolution.pixelResolution);
         res.aspectRatio       = static_cast<HDMIVideoAspectRatio>(videoPortResolution.aspectRatio);

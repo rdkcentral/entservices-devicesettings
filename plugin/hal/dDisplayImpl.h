@@ -23,6 +23,7 @@
 #include <dlfcn.h>
 #include <iostream>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -189,8 +190,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" videoPortHandle=%d", videoPortHandle);
-        intptr_t halHandle = 0;
-        toHalDisplayHandle(videoPortHandle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -202,7 +201,7 @@ public:
         }
         
         if (func != 0) {
-            dsError_t eError = func(halHandle, &isConnected);
+            dsError_t eError = func(static_cast<intptr_t>(videoPortHandle), &isConnected);
             if (eError == dsERR_NONE) {
                 retCode = WPEFramework::Core::ERROR_NONE;
                 DSLOG_INFO(" SUCCESS - isConnected=%s", isConnected ? "true" : "false");
@@ -221,8 +220,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" videoPortHandle=%d", videoPortHandle);
-        intptr_t halHandle = 0;
-        toHalDisplayHandle(videoPortHandle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -235,7 +232,7 @@ public:
         
         if (func != 0) {
             int dsSurroundMode = 0;
-            dsError_t eError = func(halHandle, &dsSurroundMode);
+            dsError_t eError = func(static_cast<intptr_t>(videoPortHandle), &dsSurroundMode);
             if (eError == dsERR_NONE) {
                 surroundMode = static_cast<VideoPortSurroundMode>(dsSurroundMode);
                 retCode = WPEFramework::Core::ERROR_NONE;
@@ -260,9 +257,6 @@ public:
             DSLOG_ERR(" FAILED - Invalid parameters");
             return WPEFramework::Core::ERROR_BAD_REQUEST;
         }
-        // Despite the legacy parameter name, dsGetEDIDBytes consumes a display handle.
-        intptr_t halHandle = 0;
-        toHalDisplayHandle(videoPortHandle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -275,7 +269,7 @@ public:
         
         if (func != 0) {
             int actualLength = edidBytesLength;
-            dsError_t eError = func(halHandle, edidBytes, &actualLength);
+            dsError_t eError = func(static_cast<intptr_t>(videoPortHandle), edidBytes, &actualLength);
             if (eError == dsERR_NONE && actualLength <= edidBytesLength) {
                 retCode = WPEFramework::Core::ERROR_NONE;
                 DSLOG_INFO(" SUCCESS - actualLength=%d", actualLength);
@@ -299,8 +293,6 @@ public:
             DSLOG_ERR(" FAILED - Invalid parameters");
             return retCode;
         }
-        intptr_t halHandle = 0;
-        toHalDisplayHandle(handle, halHandle);
 
         pthread_mutex_lock(&dsDisplayLock);
 
@@ -324,7 +316,7 @@ public:
         
         if (func != 0) {
             int actualLength = 0;
-            dsError_t eError = func(halHandle, edIdBytes, &actualLength);
+            dsError_t eError = func(handle, edIdBytes, &actualLength);
             if (eError == dsERR_NONE && actualLength > 0 &&
                 actualLength <= static_cast<int>(edidLength) &&
                 actualLength <= static_cast<int>(sizeof(s_edidBytesCache))) {
@@ -397,14 +389,12 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
-        intptr_t halHandle = 0;
-        toHalDisplayHandle(handle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
         // Use direct call for dsGetDisplayAspectRatio (matches dsDisplay.c _dsGetDisplayAspectRatio pattern)
         dsVideoAspectRatio_t halAspectRatio;
-        dsError_t eError = dsGetDisplayAspectRatio(halHandle, &halAspectRatio);
+        dsError_t eError = dsGetDisplayAspectRatio(handle, &halAspectRatio);
         if (eError == dsERR_NONE) {
             // Convert DS HAL type to WPE Framework type
             aspectRatio = (halAspectRatio == dsVIDEO_ASPECT_RATIO_4x3) ? 
@@ -425,8 +415,6 @@ public:
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d", handle);
         supportedResolutionList = nullptr;
-        intptr_t halHandle = 0;
-        toHalDisplayHandle(handle, halHandle);
 
         pthread_mutex_lock(&dsDisplayLock);
 
@@ -459,12 +447,11 @@ public:
         // (~13KB) to avoid an oversized stack frame; still guarded by dsDisplayLock.
         dsDisplayEDID_t& halEdid = s_edidStructCache;
         memset(&halEdid, 0, sizeof(halEdid));
-        dsError_t eError = dsGetEDID(halHandle, &halEdid);
+        dsError_t eError = dsGetEDID(handle, &halEdid);
         if (eError == dsERR_NONE) {
-            DEBUG_LOG("Display EDID read succeeded; filtering, caching, and conversion permitted");
             /* Mirror dsDisplay.c _dsGetEDID: filter the sink's advertised resolutions
              * down to those the platform can actually output, before caching/dumping. */
-            filterEDIDResolution(halHandle, halEdid);
+            filterEDIDResolution(handle, halEdid);
 
             /* halEdid already refers to s_edidStructCache — mirrors dsDisplay.c pattern */
             isEdidCached = true;
@@ -489,7 +476,6 @@ public:
             DSLOG_INFO(" SUCCESS (cached for next call)");
         } else {
             DSLOG_ERR(" FAILED - dsGetEDID error=%d", eError);
-            DEBUG_LOG("Display EDID output rejected; skipping filtering, cache-valid marking, and conversion");
         }
         
         pthread_mutex_unlock(&dsDisplayLock);
@@ -628,8 +614,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, enabled=%s", handle, enabled ? "true" : "false");
-        intptr_t halHandle = 0;
-        toHalDisplayHandle(handle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -645,7 +629,7 @@ public:
         
         if (func_dsGetAllmEnabled != 0 && func_dsSetAllmEnabled != 0) {
             bool currentALLMState = false;
-            dsError_t eError = func_dsGetAllmEnabled(halHandle, &currentALLMState);
+            dsError_t eError = func_dsGetAllmEnabled(handle, &currentALLMState);
             if (eError == dsERR_NONE) {
                 if (currentALLMState == enabled) {
                     DSLOG_INFO(" ALLM mode already %s", enabled ? "Enabled" : "Disabled");
@@ -653,7 +637,7 @@ public:
                 } else {
                     DSLOG_INFO(" Current ALLM state %s, Requested to %s",
                            currentALLMState ? "Enabled" : "Disabled", enabled ? "Enabled" : "Disabled");
-                    eError = func_dsSetAllmEnabled(halHandle, enabled);
+                    eError = func_dsSetAllmEnabled(handle, enabled);
                     if (eError == dsERR_NONE) {
                         retCode = WPEFramework::Core::ERROR_NONE;
                         DSLOG_INFO(" SUCCESS");
@@ -676,8 +660,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, contentType=%d", handle, contentType);
-        intptr_t halHandle = 0;
-        toHalDisplayHandle(handle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -693,7 +675,7 @@ public:
         
         if (func_dsGetAVIContentType != 0 && func_dsSetAVIContentType != 0) {
             dsAviContentType_t currentContentType = dsAVICONTENT_TYPE_NOT_SIGNALLED;
-            dsError_t eError = func_dsGetAVIContentType(halHandle, &currentContentType);
+            dsError_t eError = func_dsGetAVIContentType(handle, &currentContentType);
             if (eError == dsERR_NONE) {
                 if (currentContentType == static_cast<dsAviContentType_t>(contentType)) {
                     DSLOG_INFO(" HDMI AVI content type already set to %d", contentType);
@@ -701,7 +683,7 @@ public:
                 } else {
                     DSLOG_INFO(" Current AVI content type %d, requested content type %d",
                            currentContentType, contentType);
-                    eError = func_dsSetAVIContentType(halHandle, static_cast<dsAviContentType_t>(contentType));
+                    eError = func_dsSetAVIContentType(handle, static_cast<dsAviContentType_t>(contentType));
                     if (eError == dsERR_NONE) {
                         retCode = WPEFramework::Core::ERROR_NONE;
                         DSLOG_INFO(" SUCCESS");
@@ -724,8 +706,6 @@ public:
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" handle=%d, scanInfo=%d", handle, scanInfo);
-        intptr_t halHandle = 0;
-        toHalDisplayHandle(handle, halHandle);
         
         pthread_mutex_lock(&dsDisplayLock);
         
@@ -741,7 +721,7 @@ public:
         
         if (func_dsGetAVIScanInfo != 0 && func_dsSetAVIScanInfo != 0) {
             dsAVIScanInformation_t currentScanInfo = dsAVI_SCAN_TYPE_NO_DATA;
-            dsError_t eError = func_dsGetAVIScanInfo(halHandle, &currentScanInfo);
+            dsError_t eError = func_dsGetAVIScanInfo(handle, &currentScanInfo);
             if (eError == dsERR_NONE) {
                 if (currentScanInfo == static_cast<dsAVIScanInformation_t>(scanInfo)) {
                     DSLOG_INFO(" HDMI AVI scan Info already set to %d", scanInfo);
@@ -749,7 +729,7 @@ public:
                 } else {
                     DSLOG_INFO(" Current AVI scan Info %d, requested scan Info %d",
                            currentScanInfo, scanInfo);
-                    eError = func_dsSetAVIScanInfo(halHandle, static_cast<dsAVIScanInformation_t>(scanInfo));
+                    eError = func_dsSetAVIScanInfo(handle, static_cast<dsAVIScanInformation_t>(scanInfo));
                     if (eError == dsERR_NONE) {
                         retCode = WPEFramework::Core::ERROR_NONE;
                         DSLOG_INFO(" SUCCESS");
@@ -769,15 +749,8 @@ public:
     }
 
 private:
-    void toHalDisplayHandle(const int32_t handle, intptr_t& halHandle) const
-    {
-        halHandle = static_cast<intptr_t>(handle);
-    }
-
     bool registerDisplayEventCallbacks()
     {
-        DEBUG_LOG("Display callback registration attempt: platformInitialized=%d callbacksInitialized=%d",
-            display_isPlatInitialized, display_isInitialized);
         
         // Use direct calls matching dsDisplay.c _dsDisplayInit pattern
         intptr_t handle = 0;
