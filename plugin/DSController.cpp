@@ -42,6 +42,11 @@ extern "C" {
 }
 
 #include <glib.h>
+
+namespace {
+constexpr uint16_t kMaxEdidDataSize = 512;
+}
+
 // For glib APIs - conditional include
 #ifdef GLIB_AVAILABLE
 #include <glib.h>
@@ -222,6 +227,8 @@ namespace Plugin {
         memset(&tuneReadyParam, 0, sizeof(tuneReadyParam));
         IARM_Bus_Call(IARM_BUS_SYSMGR_NAME, IARM_BUS_SYSMGR_API_GetSystemStates,
                      &tuneReadyParam, sizeof(tuneReadyParam));
+        DSLOG_INFO("Initial TuneReady state=%d authenticated=%d",
+                   tuneReadyParam.TuneReadyStatus.state, _hdcpAuthenticated);
 
         if (1 == tuneReadyParam.TuneReadyStatus.state) {
             DSLOG_INFO("TuneReady already set, signalling resolution thread");
@@ -231,7 +238,8 @@ namespace Plugin {
             pthread_cond_signal(&_mutexCond);
             pthread_mutex_unlock(&_mutexLock);
         }
-
+        DSLOG_INFO("Applying video-port resolution at initialization");
+        SetVideoPortResolution();
         return Core::ERROR_NONE;
     }
 
@@ -392,21 +400,23 @@ namespace Plugin {
             edisplayEventStatusLocal = _displayEventStatus;
             pthread_mutex_unlock(&_mutexLock);
             
-            DSLOG_INFO("Setting Resolution On:: HDMI %s Event with TuneReady status = %d",
+            DSLOG_INFO("Resolution thread: HDMI %s event, TuneReady=%d, HDCP authenticated=%d",
                    (edisplayEventStatusLocal == dsDISPLAY_EVENT_CONNECTED ? "Connect" : "Disconnect"),
-                   _tuneReady);
+                   _tuneReady, _hdcpAuthenticated);
             
             if (_hotplugEventSrc) {
                 g_source_remove(_hotplugEventSrc);
                 DSLOG_INFO("Cleared Hot Plug Event Time source %d", _hotplugEventSrc);
                 _hotplugEventSrc = 0;
             }
-            
             if ((1 == _tuneReady) && (dsDISPLAY_EVENT_CONNECTED == edisplayEventStatusLocal)) {
                 if (_hdcpAuthenticated) {
                     if (_instance) {
+                        DSLOG_INFO("Resolution thread calling SetVideoPortResolution");
                         _instance->SetVideoPortResolution();
                     }
+                } else {
+                    DSLOG_INFO("Resolution thread skipping SetVideoPortResolution: HDCP is not authenticated");
                 }
                 if (_instance) {
                     _instance->SetAudioMode();
@@ -431,7 +441,8 @@ namespace Plugin {
 
     void DSController::SetVideoPortResolution()
     {
-        DSLOG_INFO("Enter");
+        DSLOG_INFO("Enter: authenticated=%d bootupFlag=%d ignoreEdid=%d",
+                   _hdcpAuthenticated, _bootupFlagEnabled, _ignoreEdid);
         
         int32_t hdmiHandle = 0;
         int32_t compHandle = 0;
@@ -490,7 +501,9 @@ namespace Plugin {
 
     void DSController::SetResolution(int32_t handle, dsVideoPortType_t portType)
     {
-        
+        DSLOG_INFO("SetResolution begin: portType=%d handle=%d bootupFlag=%d ignoreEdid=%d",
+                   static_cast<int>(portType), handle, _bootupFlagEnabled, _ignoreEdid);
+
         int32_t displayHandle = 0;
         int numResolutions = 0;
         bool isValidResolution = false;
@@ -504,17 +517,25 @@ namespace Plugin {
         // Always evaluated: it refreshes the cached EDID checksum.
         bool edidChanged = DumpEdidOnChecksumDiff(nullptr);
         bool usePersisted = _bootupFlagEnabled || edidChanged;
+        DSLOG_INFO("Resolution source decision: bootupFlag=%d edidChanged=%d",
+                   _bootupFlagEnabled, edidChanged);
 
         VideoPortResolution presolution;
         if (_deviceSettings) {
             uint32_t result = _deviceSettings->GetVideoPortResolution(handle, presolution, usePersisted);
+            DSLOG_INFO("GetVideoPortResolution result=%u usePersisted=%d",
+                       result, usePersisted);
             if (result != Core::ERROR_NONE) {
-                DSLOG_ERR("Failed to get persisted resolution");
+                DSLOG_ERR("Failed to get %s resolution",
+                          usePersisted ? "persisted" : "platform");
                 return;
             }
+        } else {
+            DSLOG_ERR("Cannot read resolution: DeviceSettings is unavailable");
         }
 
-        DSLOG_INFO("Got %s Resolution - %s", usePersisted ? "User Persisted" : "Platform", presolution.name.c_str());
+        DSLOG_INFO("Selected %s resolution: %s",
+                   usePersisted ? "persisted" : "platform", presolution.name.c_str());
         
         if (portType == dsVIDEOPORT_TYPE_HDMI) {
             // Get The Display Handle
@@ -530,6 +551,8 @@ namespace Plugin {
                         DumpHdmiEdidInfo(edidData);
                         numResolutions = edidData.numOfSupportedResolution;
                         DSLOG_INFO("numResolutions is %d", numResolutions);
+                        DSLOG_INFO("EDID summary: resolutionCount=%d hdmiDeviceType=%d",
+                                   numResolutions, edidData.hdmiDeviceType);
                         
                         // If HDMI is connected and Low power Mode, TV might not transmit EDID information
                         // Change the Resolution in Next Hot plug. Do not set if TV is in DVI mode
@@ -550,7 +573,9 @@ namespace Plugin {
                             supportedResolutionList->Release();
                             supportedResolutionList = nullptr;
                         }
-                        DSLOG_INFO("EDID supported resolution count from iterator: %zu", edidSupportedNames.size());
+                        DSLOG_INFO("EDID supported resolution count from iterator: %zu; mode %s supported=%d",
+                                   edidSupportedNames.size(), presolution.name.c_str(),
+                                   edidSupportedNames.count(presolution.name) > 0);
 
                         auto isResInEdid = [&](const char* name) -> bool {
                             if (!name || name[0] == '\0') return false;
@@ -581,6 +606,8 @@ namespace Plugin {
                         
                         // Fallback to next best resolution
                         if (!isValidResolution) {
+                            DSLOG_INFO("Requested mode %s not directly usable; trying fallback modes",
+                                       presolution.name.c_str());
                             int index = 0;
                             char baseResn[RES_MAX_LEN], fbResn[RES_MAX_LEN];
                             parseResolution(presolution.name.c_str(), baseResn);
@@ -618,7 +645,12 @@ namespace Plugin {
                                 }
                             }
                         }
+                    } else {
+                        DSLOG_ERR("GetDisplayEdid failed: result=%u", result);
                     }
+                } else {
+                    DSLOG_ERR("GetDisplay failed or returned an invalid handle: result=%u handle=%d",
+                              result, displayHandle);
                 }
             }
         } else if (portType == dsVIDEOPORT_TYPE_COMPONENT || portType == dsVIDEOPORT_TYPE_BB || portType == dsVIDEOPORT_TYPE_RF) {
@@ -629,14 +661,19 @@ namespace Plugin {
         
         // Set The Video Port Resolution if valid
         if (isValidResolution && _deviceSettings) {
+            DSLOG_INFO("Applying selected mode: %s portType=%d handle=%d",
+                       presolution.name.c_str(), static_cast<int>(portType), handle);
             uint32_t result = _deviceSettings->SetVideoPortResolution(handle, presolution, false, false);
+            DSLOG_INFO("SetVideoPortResolution result=%u mode=%s",
+                       result, presolution.name.c_str());
             if (result != Core::ERROR_NONE) {
                 DSLOG_ERR("Failed to set resolution");
             } else {
                 DSLOG_INFO("Setting resolution to: %s", presolution.name.c_str());
             }
         } else {
-            DSLOG_ERR("Failed to find any valid resolution!");
+            DSLOG_ERR("No valid resolution selected for requested mode %s",
+                      presolution.name.c_str());
         }
         
     }
@@ -948,11 +985,16 @@ namespace Plugin {
                 static int cached_EDID_checksum = 0;
                 int current_EDID_checksum = 0;
                 
-                uint8_t edidBytes[512];
+                uint8_t edidBytes[kMaxEdidDataSize] = {0};
                 uint16_t length = sizeof(edidBytes);
                 
                 result = _instance->_deviceSettings->GetDisplayEdidBytes(displayHandle, edidBytes, length);
-                if (result == Core::ERROR_NONE && length > 0 && length <= 512) {
+                if (result != Core::ERROR_NONE) {
+                    DSLOG_ERR("Failed to update HDMI EDID checksum: GetDisplayEdidBytes returned %u", result);
+                } else if (length == 0 || length > sizeof(edidBytes)) {
+                    DSLOG_ERR("Failed to update HDMI EDID checksum: invalid EDID length %u (capacity %zu)",
+                              length, sizeof(edidBytes));
+                } else {
                     for (int i = 0; i < (length / 128); i++)
                         current_EDID_checksum += edidBytes[(i+1)*128 - 1];
                     
@@ -1065,6 +1107,8 @@ namespace Plugin {
     }
 
     void DSController::HandleHDCPStatus(int32_t hdcpStatus) {
+        DSLOG_INFO("HandleHDCPStatus: status=%d authenticatedBefore=%d bootupFlag=%d ignoreEdid=%d",
+                   hdcpStatus, _hdcpAuthenticated, _bootupFlagEnabled, _ignoreEdid);
         IARM_Bus_SYSMgr_EventData_t HDCPeventData;
         memset(&HDCPeventData, 0, sizeof(HDCPeventData));
         HDCPeventData.data.systemStates.stateId = IARM_BUS_SYSMGR_SYSSTATE_HDCP_ENABLED;
@@ -1082,9 +1126,12 @@ namespace Plugin {
 
             SetBackgroundColor(dsVIDEO_BGCOLOR_NONE);
             if ((!_ignoreEdid) || _bootupFlagEnabled) {
+                DSLOG_INFO("Authenticated handler calling SetVideoPortResolution");
                 SetVideoPortResolution();
                 if (_bootupFlagEnabled)
                     _bootupFlagEnabled = false;
+            } else {
+                DSLOG_INFO("Authenticated handler skipping resolution: EDID ignored and bootup flag clear");
             }
             ScheduleEdidDump();
         } else if (hdcpStatus == dsHDCP_STATUS_AUTHENTICATIONFAILURE) {
@@ -1093,7 +1140,10 @@ namespace Plugin {
             SetBackgroundColor(dsVIDEO_BGCOLOR_BLUE);
             _hdcpAuthenticated = false;
             if (!_ignoreEdid) {
+                DSLOG_INFO("Failure handler calling SetVideoPortResolution");
                 SetVideoPortResolution();
+            } else {
+                DSLOG_INFO("Failure handler skipping resolution: EDID ignored");
             }
             ScheduleEdidDump();
         }
