@@ -930,6 +930,7 @@ public:
 
     uint32_t GetSupportedCompressions(const int32_t handle, IDeviceSettingsAudioCompressionIterator*& compressions) override {
         ENTRY_LOG;
+        compressions = nullptr;
         if (!_isInitialized) {
             DSLOG_ERR("Audio platform not initialized");
             return WPEFramework::Core::ERROR_GENERAL;
@@ -947,9 +948,17 @@ public:
             }
 
             int caps = 0;
-            if (dsGetAudioCapabilitiesFunc != 0) {
-                dsGetAudioCapabilitiesFunc(dsHandle, &caps);
+            if (dsGetAudioCapabilitiesFunc == nullptr) {
+                DSLOG_ERR("Audio compression enumeration aborted: dsGetAudioCapabilities is not defined");
+                return WPEFramework::Core::ERROR_GENERAL;
             }
+            const dsError_t error = dsGetAudioCapabilitiesFunc(dsHandle, &caps);
+            if (error != dsERR_NONE) {
+                DSLOG_ERR("Audio compression enumeration aborted: dsGetAudioCapabilities failed with error: %d; ignoring failed output", error);
+                return WPEFramework::Core::ERROR_GENERAL;
+            }
+            DEBUG_LOG("Audio compression capability read succeeded: handle=%d capabilities=0x%x",
+                handle, static_cast<unsigned int>(caps));
 
             // Build compression list based on capabilities bitmask.
             // dsAUDIOSUPPORT_DD / DDPLUS indicate heavy/medium compression support.
@@ -1087,20 +1096,22 @@ public:
                 // dsAudio.c: for SPEAKER port, if ducking is in progress, apply
                 // ducking level instead of the requested level (or skip if ducking is active).
                 dsAudioPortType_t portType = getAudioPortType(dsHandle);
-                if (portType == dsAUDIOPORT_TYPE_SPEAKER) {
+                if (portType == dsAUDIOPORT_TYPE_SPEAKER && _isDuckingInProgress) {
                     float currentLevel = 0;
-                    dsGetAudioLevel(dsHandle, &currentLevel);
-                    if (_isDuckingInProgress && currentLevel != static_cast<float>(_volumeDuckingLevel)) {
+                    const dsError_t error = dsGetAudioLevel(dsHandle, &currentLevel);
+                    if (error != dsERR_NONE) {
+                        DSLOG_ERR("dsGetAudioLevel failed with error: %d", error);
+                        return WPEFramework::Core::ERROR_GENERAL;
+                    }
+                    if (currentLevel != static_cast<float>(_volumeDuckingLevel)) {
                         // Ducking active and current level diverged — re-apply ducking level
                         DSLOG_INFO(" ducking in progress, applying ducking level %d instead of %f",
                                 _volumeDuckingLevel, audioLevel);
                         ret = dsSetAudioLevelFunc(dsHandle, static_cast<float>(_volumeDuckingLevel));
-                    } else if (_isDuckingInProgress) {
+                    } else {
                         // Already at ducking level — skip (dsAudio.c: returns SUCCESS without calling HAL)
                         DSLOG_INFO(" ducking in progress, skipping level change for SPEAKER");
                         ret = dsERR_NONE;
-                    } else {
-                        ret = dsSetAudioLevelFunc(dsHandle, audioLevel);
                     }
                 } else {
                     ret = dsSetAudioLevelFunc(dsHandle, audioLevel);
@@ -4336,9 +4347,14 @@ private:
                     }
                     
                     bool leEnabled = (leEnable == "TRUE");
-                    dsEnableLEConfigFunc(handle, leEnabled);
-                    m_LEEnabled = leEnabled;  // sync static state with what was applied to HAL
-                    DSLOG_INFO("LE (Loudness Equivalence) initialized: %s", leEnabled ? "enabled" : "disabled");
+                    const dsError_t error = dsEnableLEConfigFunc(handle, leEnabled);
+                    DEBUG_LOG("Audio LE initialization: requested=%d result=%d", leEnabled, error);
+                    if (error == dsERR_NONE) {
+                        m_LEEnabled = leEnabled;
+                        DSLOG_INFO("LE (Loudness Equivalence) initialized: %s", leEnabled ? "enabled" : "disabled");
+                    } else {
+                        DSLOG_ERR("dsEnableLEConfig failed during initialization with error: %d; Audio LE cached state unchanged", error);
+                    }
                 } else {
                     DSLOG_INFO("dsEnableLEConfig(int, bool) is not available in HAL");
                 }

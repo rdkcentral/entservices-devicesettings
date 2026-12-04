@@ -1433,6 +1433,7 @@ public:
         
         if (videoPort_isPlatInitialized && !videoPort_isInitialized) {
             DSLOG_INFO("VideoPort platform callback Initialization");
+            bool callbacksRegistered = true;
             
             // Register Resolution Pre/Post Change callbacks
             if (bundle.OnResolutionPreChange) {
@@ -1461,8 +1462,10 @@ public:
                 if (dsERR_NONE == eReturn && handle != 0) {
                     DSLOG_INFO("Registering HDCP status callback with handle: %p", (void*)handle);
                     const dsError_t callbackError = dsRegisterHdcpStatusCallback(handle, VideoPortHDCPStatusCallback);
+                    DEBUG_LOG("VideoPort HDCP callback registration result=%d", callbackError);
                     if (callbackError != dsERR_NONE) {
                         DSLOG_ERR("dsRegisterHdcpStatusCallback failed with error: %d", callbackError);
+                        callbacksRegistered = false;
                     }
                     if (profileType == STB) {
                         char hdcpKey[HDCP_KEY_MAX_SIZE] = {0};
@@ -1476,6 +1479,7 @@ public:
                     }
                 } else {
                     DSLOG_ERR("Failed to get video port handle for HDCP callback registration");
+                    callbacksRegistered = false;
                 }
             }
             
@@ -1487,11 +1491,17 @@ public:
                 dsError_t eRet = VideoPortRegisterVideoFormatUpdateCB(VideoPortVideoFormatUpdateCallback);
                 if (dsERR_NONE != eRet) {
                     DSLOG_ERR("VideoPortRegisterVideoFormatUpdateCB failed with error: %d", eRet);
+                    callbacksRegistered = false;
                 } else {
                     DSLOG_INFO("Video format update callback registered successfully");
                 }
             }
             
+            DEBUG_LOG("VideoPort requested callback setup success=%d", callbacksRegistered);
+            if (!callbacksRegistered) {
+                DSLOG_ERR("VideoPort callback registration incomplete; initialization can be retried");
+                return;
+            }
             videoPort_isInitialized = 1;
             DSLOG_INFO("VideoPort platform callback Initialization done");
         } else {
@@ -1544,8 +1554,15 @@ public:
             if (force4KDisabled.compare("true") == 0) {
                 DSLOG_INFO("4K support is force disabled via persistence — applying to HAL");
                 intptr_t hdmiHandle = 0;
-                if (dsGetVideoPort(dsVIDEOPORT_TYPE_HDMI, 0, &hdmiHandle) == dsERR_NONE) {
-                    dsSetForceDisable4KSupport(hdmiHandle, true);
+                const dsError_t lookupError = dsGetVideoPort(dsVIDEOPORT_TYPE_HDMI, 0, &hdmiHandle);
+                if (lookupError == dsERR_NONE) {
+                    const dsError_t error = dsSetForceDisable4KSupport(hdmiHandle, true);
+                    DEBUG_LOG("VideoPort persisted force-disable-4K application result=%d", error);
+                    if (error != dsERR_NONE) {
+                        DSLOG_ERR("Failed to apply persisted force-disable-4K setting: %d", error);
+                    }
+                } else {
+                    DSLOG_ERR("Failed to get HDMI port for persisted force-disable-4K setting: %d", lookupError);
                 }
             }
             

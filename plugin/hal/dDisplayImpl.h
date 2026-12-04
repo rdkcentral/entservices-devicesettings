@@ -166,7 +166,10 @@ public:
             g_DisplayHDMIHotPlugCallback.Set(bundle.OnDisplayHDMIHotPlug);
 
             // Register HAL callbacks
-            registerDisplayEventCallbacks();
+            if (!registerDisplayEventCallbacks()) {
+                DSLOG_ERR("Display callback registration incomplete; initialization can be retried");
+                return;
+            }
             
             display_isInitialized = 1;
             DSLOG_INFO("dDisplayImpl setAllCallbacks: Display callbacks registered successfully");
@@ -746,7 +749,7 @@ public:
     }
 
 private:
-    void registerDisplayEventCallbacks()
+    bool registerDisplayEventCallbacks()
     {
         
         // Use direct calls matching dsDisplay.c _dsDisplayInit pattern
@@ -757,17 +760,19 @@ private:
             eReturn = dsGetDisplay(dsVIDEOPORT_TYPE_INTERNAL, 0, &handle);
             if (dsERR_NONE != eReturn) {
                 DSLOG_ERR(" FAILED - dsGetDisplay for INTERNAL also failed, error=%d", eReturn);
-                return;
+                return false;
             }
         }
         
         // Register display event callback using wrapper that adapts int to intptr_t
         dsError_t eError = dsRegisterDisplayEventCallback(handle, dsDisplayEventCallbackWrapper);
+        DEBUG_LOG("Display event callback registration result=%d", eError);
         if (eError == dsERR_NONE) {
             DSLOG_INFO(" SUCCESS - registered with handle=%d", static_cast<int>(handle));
         } else {
             DSLOG_ERR(" FAILED - error=%d", eError);
         }
+        return eError == dsERR_NONE;
     }
 
     // Wrapper callback that adapts int handle to intptr_t (for legacy devicesettings API compatibility)
