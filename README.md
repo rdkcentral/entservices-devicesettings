@@ -19,6 +19,29 @@ The repository follows the same split as the frontpanel component architecture:
 
 ## Notes
 
+### HAL failure handling
+
+Failed HDMI-input initialization and input-count reads leave setup incomplete.
+Failed EDID-version reads do not update caller output. Audio compression
+enumeration requires a successful capability read, speaker ducking requires a
+successful current-level read, and LE initialization updates cached state only
+after HAL success. Live FPD brightness failures return an error; explicitly
+requested persisted brightness retains its existing cached-value behavior.
+
+Display, CompositeIn, VideoPort, and VideoDevice mark callback setup complete
+only after their required registrations succeed. Independent registrations are
+still attempted, and a later setup call can retry; no background retry is added.
+Failures applying persisted force-disable-4K settings are logged. The existing
+Display EDID success gate is preserved. These changes do not add handle
+validation/caching or change the legacy DFC/HDR error policies.
+
+### HDMI-input port bounds
+
+ALLM/VRR cache reads and writes, the VRR capability helper, and EDID-version
+changes reject ports outside `[dsHDMI_IN_PORT_0, dsHDMI_IN_PORT_MAX)` before
+array access or HAL/persistence changes. Invalid getter outputs remain unchanged.
+Focused production-path bounds tests are included in the existing L1 suite.
+
 - The component is built from the repository root through the top-level `CMakeLists.txt`.
 - New plugin flags or workflow changes should be mirrored in the build scripts when the component matrix changes.
 - Thunder notification payloads for HDMI/composite video-mode updates and resolution changes are value-initialized before their fields are populated and delivered to registered clients. This safely initializes strings and scalar members without clearing C++ objects with `memset`.
