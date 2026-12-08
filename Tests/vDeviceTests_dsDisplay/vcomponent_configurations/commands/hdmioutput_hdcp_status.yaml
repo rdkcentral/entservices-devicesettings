@@ -1,0 +1,7 @@
+hdmioutput:
+  command: hdcp_status
+  description: Sends the HDCP status change event for HDMI output port.
+  params:
+    port: 0
+    status: AUTHENTICATED
+    version: VERSION_2_X

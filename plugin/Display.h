@@ -40,12 +40,10 @@
 #include "dsDisplay.h"
 
 #include "hal/dDisplay.h"
-#include "hal/dDisplayImpl.h"
 #include "DeviceSettingsTypes.h"
 
 class Display {
     using IPlatform = hal::dDisplay::IPlatform;
-    using DefaultImpl = dDisplayImpl;
 
     std::shared_ptr<IPlatform> _platform;
 
@@ -79,18 +77,10 @@ public:
     void OnDisplayHDCPStatus(const int32_t hdcpStatus);
     void OnDisplayHDMIHotPlug(const DisplayEvent displayEvent);
 
-    template <typename IMPL = DefaultImpl, typename... Args>
-    static Display Create(INotification& parent, Args&&... args)
-    {
-        ENTRY_LOG;
-        static_assert(std::is_base_of<IPlatform, IMPL>::value, "Impl must derive from hal::dDisplay::IPlatform");
-        auto impl = std::shared_ptr<IMPL>(new IMPL(std::forward<Args>(args)...));
-        ASSERT(impl != nullptr);
-        EXIT_LOG;
-        return Display(parent, std::move(impl));
-    }
+    /** Runtime factory: picks the AIDL HDMI Output HAL when available, otherwise the legacy DS HAL. */
+    static Display Create(INotification& parent);
     
-    private:
+private:
     Display(INotification& parent, std::shared_ptr<IPlatform> platform);
 
     inline IPlatform& platform() const
@@ -102,7 +92,7 @@ public:
 
 public:
     /** Deferred HAL init — called from DeviceSettingsImp::Configure() */
-    void InitialiseHAL() { std::static_pointer_cast<DefaultImpl>(_platform)->InitialiseHAL(); }
+    void InitialiseHAL() { platform().InitialiseHAL(); }
 
     INotification& _parent;
 };

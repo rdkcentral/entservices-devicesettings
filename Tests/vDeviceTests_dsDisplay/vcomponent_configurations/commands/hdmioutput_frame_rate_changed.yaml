@@ -1,0 +1,5 @@
+hdmioutput:
+  command: frame_rate_changed
+  description: Sends the frame rate change event for HDMI output port.
+  params:
+    port: 0
