@@ -544,9 +544,14 @@ public:
         // Debug logging to diagnose condition failure
         DSLOG_INFO("VideoDevice callback registration check: videoDevice_isInitialized=%d, videoDevice_isPlatInitialized=%d",
                 videoDevice_isInitialized, videoDevice_isPlatInitialized);
+        DEBUG_LOG("VideoDevice requested callbacks: zoom=%d frameratePre=%d frameratePost=%d",
+            static_cast<bool>(bundle.OnZoomSettingsChanged),
+            static_cast<bool>(bundle.OnDisplayFrameratePreChange),
+            static_cast<bool>(bundle.OnDisplayFrameratePostChange));
         
         if (videoDevice_isPlatInitialized && !videoDevice_isInitialized) {
             DSLOG_INFO("VideoDevice platform callback Initialization");
+            bool callbacksRegistered = true;
             
             // Register Zoom Settings Changed Callback
             if (bundle.OnZoomSettingsChanged) {
@@ -564,6 +569,7 @@ public:
                 dsError_t eRet = VideoDeviceRegisterFrameratePreChangeCB(VideoDeviceFramerateStatusPreChangeCB);
                 if (dsERR_NONE != eRet) {
                     DSLOG_ERR("VideoDeviceRegisterFrameratePreChangeCB failed with error: %d", eRet);
+                    callbacksRegistered = false;
                 } else {
                     DSLOG_INFO("Framerate pre-change callback registered successfully with DS HAL");
                 }
@@ -578,11 +584,17 @@ public:
                 dsError_t eRet = VideoDeviceRegisterFrameratePostChangeCB(VideoDeviceFramerateStatusPostChangeCB);
                 if (dsERR_NONE != eRet) {
                     DSLOG_ERR("VideoDeviceRegisterFrameratePostChangeCB failed with error: %d", eRet);
+                    callbacksRegistered = false;
                 } else {
                     DSLOG_INFO("Framerate post-change callback registered successfully with DS HAL");
                 }
             }
             
+            DEBUG_LOG("VideoDevice requested callback setup success=%d", callbacksRegistered);
+            if (!callbacksRegistered) {
+                DSLOG_ERR("VideoDevice callback registration incomplete; initialization can be retried");
+                return;
+            }
             videoDevice_isInitialized = 1;
             DSLOG_INFO("VideoDevice platform callback Initialization done");
         } else {
