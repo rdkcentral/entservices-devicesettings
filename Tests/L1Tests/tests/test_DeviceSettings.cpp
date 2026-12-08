@@ -18,10 +18,14 @@
 */
 
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <array>
+#include <iterator>
 
 #include "DeviceSettingsImplementation.h"
 #include "Module.h"
 #include "hal/dHdmiInImpl.h"
+#include "hal/dDisplayImpl.h"
 
 using namespace WPEFramework;
 
@@ -137,6 +141,74 @@ TEST(HdmiInPortBoundsTest, AcceptsValidCacheReadBoundaries)
         EXPECT_EQ(Core::ERROR_NONE, platform.GetHDMIInEdid2AllmSupport(port, allm));
         EXPECT_EQ(Core::ERROR_NONE, platform.GetVRRSupport(port, vrr));
     }
+}
+
+class DisplayEdidBoundsTest : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        pthread_mutex_lock(&dsDisplayLock);
+        _wasCached = isEdidBytesCached;
+        _cachedLength = s_edidBytesCacheLength;
+        std::copy(std::begin(s_edidBytesCache), std::end(s_edidBytesCache), _cachedBytes.begin());
+        pthread_mutex_unlock(&dsDisplayLock);
+    }
+
+    void TearDown() override
+    {
+        pthread_mutex_lock(&dsDisplayLock);
+        isEdidBytesCached = _wasCached;
+        s_edidBytesCacheLength = _cachedLength;
+        std::copy(_cachedBytes.begin(), _cachedBytes.end(), std::begin(s_edidBytesCache));
+        pthread_mutex_unlock(&dsDisplayLock);
+    }
+
+    void CacheEdid(const int length)
+    {
+        pthread_mutex_lock(&dsDisplayLock);
+        std::fill(std::begin(s_edidBytesCache), std::end(s_edidBytesCache), 0x3c);
+        s_edidBytesCacheLength = length;
+        isEdidBytesCached = true;
+        pthread_mutex_unlock(&dsDisplayLock);
+    }
+
+    dDisplayImpl _platform;
+
+private:
+    bool _wasCached = false;
+    int _cachedLength = 0;
+    std::array<uint8_t, MAX_EDID_BYTES_LEN> _cachedBytes {};
+};
+
+TEST_F(DisplayEdidBoundsTest, CopiesCachedEdidWithoutChangingBytesOutsideCallerCapacity)
+{
+    for (const uint16_t length : { 128, 256, 384, 512, MAX_EDID_BYTES_LEN }) {
+        SCOPED_TRACE(length);
+        CacheEdid(length);
+        std::array<uint8_t, MAX_EDID_BYTES_LEN + 2> destination;
+        destination.fill(0xa5);
+        auto expected = destination;
+        std::fill(expected.begin() + 1, expected.begin() + 1 + length, 0x3c);
+
+        EXPECT_EQ(Core::ERROR_NONE, _platform.GetDisplayEdidBytes(6, destination.data() + 1, length));
+        EXPECT_EQ(expected, destination);
+    }
+}
+
+TEST_F(DisplayEdidBoundsTest, RejectsUndersizedCachedReadAndPreservesCacheForRetry)
+{
+    CacheEdid(512);
+    std::array<uint8_t, 514> destination;
+    destination.fill(0xa5);
+    const auto unchanged = destination;
+
+    EXPECT_EQ(Core::ERROR_BAD_REQUEST, _platform.GetDisplayEdidBytes(6, destination.data() + 1, 256));
+    EXPECT_EQ(unchanged, destination);
+
+    auto expected = unchanged;
+    std::fill(expected.begin() + 1, expected.end() - 1, 0x3c);
+    EXPECT_EQ(Core::ERROR_NONE, _platform.GetDisplayEdidBytes(6, destination.data() + 1, 512));
+    EXPECT_EQ(expected, destination);
 }
 
 } // namespace
