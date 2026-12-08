@@ -27,6 +27,20 @@
 
 #include "secure_wrapper.h"
 #include "Display.h"
+#include "HalFactoryUtility.h"
+#include "hal/dDisplayImpl.h"
+#include "hal/dDisplayAIDLImpl.h"
+
+Display Display::Create(INotification& parent)
+{
+    ENTRY_LOG;
+    if (HalFactoryUtility::isAidlServiceAvailable(android::String16(com::rdk::hal::hdmioutput::IHDMIOutputManager::serviceName().c_str()))) {
+        DSLOG_INFO("Using HDMI Output AIDL HAL");
+        return Display(parent, std::make_shared<dDisplayAIDLImpl>());
+    }
+    DSLOG_INFO("Using legacy Display DS HAL");
+    return Display(parent, std::make_shared<dDisplayImpl>());
+}
 
 Display::Display(INotification& parent, std::shared_ptr<IPlatform> platform)
     : _platform(std::move(platform))
@@ -58,6 +72,7 @@ void Display::Platform_init()
         // Use interface method directly - no casting needed
         this->platform().setAllCallbacks(bundle);
         this->platform().getPersistenceValue();
+        this->platform().InitialiseHAL();
     }
     
 }

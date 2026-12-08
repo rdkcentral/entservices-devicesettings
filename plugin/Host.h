@@ -58,5 +58,5 @@ private:
     void Platform_init();
 
 public:
-    void InitialiseHAL() { std::static_pointer_cast<DefaultImpl>(_platform)->InitialiseHAL(); }
+    void InitialiseHAL() { platform().InitialiseHAL(); }
 };
