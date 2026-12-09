@@ -106,6 +106,13 @@ target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE
 
 target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE GLIB_AVAILABLE DS_AUDIO_SETTINGS_PERSISTENCE)
 
+# Keep the boot-time LED blink/breathing pattern running: GetFPDBrightness() returns a computed default
+# (persisted brightness + PowerStateBeforeReboot + profile) without HAL init until the first SetFPDBrightness().
+option(ENABLE_FPD_DEFERRED_BRIGHTNESS "Defer FPD HAL init on GetFPDBrightness until first SetFPDBrightness" OFF)
+if(ENABLE_FPD_DEFERRED_BRIGHTNESS)
+    target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE ENABLE_FPD_DEFERRED_BRIGHTNESS)
+endif()
+
 set_target_properties(${PLUGIN_IMPLEMENTATION} PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED YES)
