@@ -200,7 +200,10 @@ public:
             g_CompositeInVideoModeUpdateCallback.Set(bundle.OnCompositeInVideoModeUpdate);
 
             // Register HAL callbacks
-            registerCompositeInEventCallbacks();
+            if (!registerCompositeInEventCallbacks()) {
+                DSLOG_ERR("CompositeIn callback registration incomplete; initialization can be retried");
+                return;
+            }
             
             compositeIn_isInitialized = 1;
             DSLOG_INFO("dCompositeInImpl setAllCallbacks: CompositeIn callbacks registered successfully");
@@ -268,10 +271,15 @@ public:
                 // Convert from DS types to WPE Framework types
                 status.activePort = static_cast<CompositeInPort>(dsStatus.activePort);
                 status.isPresented = dsStatus.isPresented;
+                // Per-port connection state must also be carried over - the COM-RPC struct
+                // can't hold the native isPortConnected[] array, so it's split into two bools.
+                status.isPort0Connected = dsStatus.isPortConnected[0];
+                status.isPort1Connected = dsStatus.isPortConnected[1];
                 
                 retCode = WPEFramework::Core::ERROR_NONE;
-                DSLOG_INFO(" SUCCESS - activePort=%d, isPresented=%s",
-                        static_cast<int>(status.activePort), status.isPresented ? "true" : "false");
+                DSLOG_INFO(" SUCCESS - activePort=%d, isPresented=%s, isPort0Connected=%s, isPort1Connected=%s",
+                        static_cast<int>(status.activePort), status.isPresented ? "true" : "false",
+                        status.isPort0Connected ? "true" : "false", status.isPort1Connected ? "true" : "false");
             } else {
                 DSLOG_ERR(" FAILED - dsCompositeInGetStatus error=%d", eError);
             }
@@ -368,7 +376,7 @@ public:
 
     static WPEFramework::Exchange::IDeviceSettingsCompositeIn::DisplayVideoPortResolution convertToWPEDisplayVideoPortResolution(DisplayVideoPortResolution resolution)
     {
-        WPEFramework::Exchange::IDeviceSettingsCompositeIn::DisplayVideoPortResolution wpeResolution;
+        WPEFramework::Exchange::IDeviceSettingsCompositeIn::DisplayVideoPortResolution wpeResolution{};
         wpeResolution.name = std::move(resolution.name);
         wpeResolution.pixelResolution = static_cast<WPEFramework::Exchange::IDeviceSettingsCompositeIn::DisplayTVResolution>(resolution.pixelResolution);
         wpeResolution.aspectRatio = static_cast<WPEFramework::Exchange::IDeviceSettingsCompositeIn::DisplayVideoAspectRatio>(resolution.aspectRatio);
@@ -409,7 +417,24 @@ public:
     }
 
 private:
-    void registerCompositeInEventCallbacks()
+    template <typename Register, typename Callback>
+    static bool registerCompositeInCallback(const char* name, Register function, Callback callback)
+    {
+        DEBUG_LOG("CompositeIn callback registration attempt: %s available=%d", name, function != nullptr);
+        if (function == nullptr) {
+            DSLOG_ERR(" %s not available", name);
+            return false;
+        }
+        const dsError_t error = function(callback);
+        if (error != dsERR_NONE) {
+            DSLOG_ERR(" %s failed with error: %d", name, error);
+            return false;
+        }
+        DSLOG_INFO(" %s SUCCESS", name);
+        return true;
+    }
+
+    bool registerCompositeInEventCallbacks()
     {
         
         // Register CompositeIn event callbacks using resolve method - matches dsCompositeIn.c pattern
@@ -425,40 +450,30 @@ private:
         
         if (funcConnect == 0) {
             funcConnect = (dsCompositeInRegisterConnectCB_t) resolve(RDK_DSHAL_NAME, "dsCompositeInRegisterConnectCB");
+        }
+        if (funcSignal == 0) {
             funcSignal = (dsCompositeInRegisterSignalChangeCB_t) resolve(RDK_DSHAL_NAME, "dsCompositeInRegisterSignalChangeCB");
+        }
+        if (funcStatus == 0) {
             funcStatus = (dsCompositeInRegisterStatusChangeCB_t) resolve(RDK_DSHAL_NAME, "dsCompositeInRegisterStatusChangeCB");
+        }
+        if (funcVideoMode == 0) {
             funcVideoMode = (dsCompositeInRegisterVideoModeUpdateCB_t) resolve(RDK_DSHAL_NAME, "dsCompositeInRegisterVideoModeUpdateCB");
         }
         
         // dsCompositeIn.c registers each callback independently — a platform missing one
         // callback symbol must not prevent registering the others.
-        if (funcConnect) {
-            funcConnect(dsCompositeInConnectCallback);
-            DSLOG_INFO(" dsCompositeInRegisterConnectCB SUCCESS");
-        } else {
-            DSLOG_ERR(" dsCompositeInRegisterConnectCB not available");
-        }
-
-        if (funcSignal) {
-            funcSignal(dsCompositeInSignalChangeCallback);
-            DSLOG_INFO(" dsCompositeInRegisterSignalChangeCB SUCCESS");
-        } else {
-            DSLOG_ERR(" dsCompositeInRegisterSignalChangeCB not available");
-        }
-
-        if (funcStatus) {
-            funcStatus(dsCompositeInStatusChangeCallback);
-            DSLOG_INFO(" dsCompositeInRegisterStatusChangeCB SUCCESS");
-        } else {
-            DSLOG_ERR(" dsCompositeInRegisterStatusChangeCB not available");
-        }
-
-        if (funcVideoMode) {
-            funcVideoMode(dsCompositeInVideoModeUpdateCallback);
-            DSLOG_INFO(" dsCompositeInRegisterVideoModeUpdateCB SUCCESS");
-        } else {
-            DSLOG_ERR(" dsCompositeInRegisterVideoModeUpdateCB not available");
-        }
+        const bool connectRegistered = registerCompositeInCallback("dsCompositeInRegisterConnectCB",
+            funcConnect, dsCompositeInConnectCallback);
+        const bool signalRegistered = registerCompositeInCallback("dsCompositeInRegisterSignalChangeCB",
+            funcSignal, dsCompositeInSignalChangeCallback);
+        const bool statusRegistered = registerCompositeInCallback("dsCompositeInRegisterStatusChangeCB",
+            funcStatus, dsCompositeInStatusChangeCallback);
+        const bool videoModeRegistered = registerCompositeInCallback("dsCompositeInRegisterVideoModeUpdateCB",
+            funcVideoMode, dsCompositeInVideoModeUpdateCallback);
+        DEBUG_LOG("CompositeIn callback results: connect=%d signal=%d status=%d videoMode=%d",
+            connectRegistered, signalRegistered, statusRegistered, videoModeRegistered);
+        return connectRegistered && signalRegistered && statusRegistered && videoModeRegistered;
     }
 
     // Static callback functions to handle CompositeIn events from HAL
@@ -502,7 +517,7 @@ private:
         WPEFramework::Exchange::IDeviceSettingsCompositeIn::CompositeInPort wpePort = convertToWPECompositeInPort(static_cast<CompositeInPort>(port));
         
         // Convert DS HAL dsVideoPortResolution_t to DisplayVideoPortResolution
-        DisplayVideoPortResolution halResolution;
+        DisplayVideoPortResolution halResolution{};
         halResolution.name = std::string(videoResolution.name);
         halResolution.pixelResolution = static_cast<DisplayTVResolution>(videoResolution.pixelResolution);
         halResolution.aspectRatio = static_cast<DisplayVideoAspectRatio>(videoResolution.aspectRatio);

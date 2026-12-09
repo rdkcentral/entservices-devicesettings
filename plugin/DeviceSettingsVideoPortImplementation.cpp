@@ -103,7 +103,7 @@ namespace Plugin {
                 case EV_RESOLUTION_POST_CHANGE: {
                     const string& clientName = entry.first;
                     auto* notification = entry.second;
-                    ResolutionChange res;
+                    ResolutionChange res{};
                     res.width = std::get<0>(params);
                     res.height = std::get<1>(params);
                     auto start = std::chrono::steady_clock::now();
@@ -305,12 +305,12 @@ namespace Plugin {
         return result;
     }
 
-    uint32_t DeviceSettingsVideoPortImpl::GetVideoPortResolution(const int32_t handle, VideoPortResolution &resolution)
+    uint32_t DeviceSettingsVideoPortImpl::GetVideoPortResolution(const int32_t handle, VideoPortResolution &resolution, const bool persist)
     {
         uint32_t result = Core::ERROR_GENERAL;
-        result = _videoPort.GetVideoPortResolution(handle, resolution);
+        result = _videoPort.GetVideoPortResolution(handle, resolution, persist);
         if (result == Core::ERROR_NONE) {
-            DSLOG_INFO("succeeded for handle: %d", handle);
+            DSLOG_INFO("succeeded for handle: %d, persist: %s", handle, persist ? "true" : "false");
         } else {
             DSLOG_ERR("failed for handle: %d, error: %u", handle, result);
         }

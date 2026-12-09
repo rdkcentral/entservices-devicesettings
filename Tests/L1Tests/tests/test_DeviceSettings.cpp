@@ -20,6 +20,8 @@
 #include <gtest/gtest.h>
 
 #include "DeviceSettingsImplementation.h"
+#include "Module.h"
+#include "hal/dHdmiInImpl.h"
 
 using namespace WPEFramework;
 
@@ -89,6 +91,51 @@ TEST(DeviceSettingsImpTest, ExposesComponentInterfaces)
     }
     if (display != nullptr) {
         display->Release();
+    }
+}
+
+TEST(HdmiInPortBoundsTest, RejectsInvalidCacheReadsWithoutChangingOutputs)
+{
+    dHdmiInImpl platform;
+    for (const int invalid : { -128, -1, static_cast<int>(dsHDMI_IN_PORT_MAX),
+             static_cast<int>(dsHDMI_IN_PORT_MAX) + 1 }) {
+        const auto port = static_cast<HDMIInPort>(invalid);
+        for (const bool initial : { false, true }) {
+            bool allm = initial;
+            bool vrr = initial;
+            EXPECT_EQ(Core::ERROR_GENERAL, platform.GetHDMIInEdid2AllmSupport(port, allm));
+            EXPECT_EQ(Core::ERROR_GENERAL, platform.GetVRRSupport(port, vrr));
+            EXPECT_EQ(initial, allm);
+            EXPECT_EQ(initial, vrr);
+        }
+    }
+}
+
+TEST(HdmiInPortBoundsTest, RejectsInvalidCacheWritesAndEdidVersionUpdates)
+{
+    dHdmiInImpl platform;
+    for (const int invalid : { -128, -1, static_cast<int>(dsHDMI_IN_PORT_MAX),
+             static_cast<int>(dsHDMI_IN_PORT_MAX) + 1 }) {
+        const auto port = static_cast<HDMIInPort>(invalid);
+        EXPECT_EQ(Core::ERROR_GENERAL, platform.SetHDMIInEdid2AllmSupport(port, true));
+        EXPECT_EQ(Core::ERROR_GENERAL, platform.SetVRRSupport(port, true));
+        EXPECT_EQ(Core::ERROR_GENERAL, platform.SetHDMIEdidVersion(
+            port, static_cast<HDMIInEdidVersion>(HDMI_EDID_VER_20)));
+        EXPECT_EQ(dsERR_INVALID_PARAM, dHdmiInImpl::setVRRSupport(
+            static_cast<dsHdmiInPort_t>(invalid), true));
+    }
+}
+
+TEST(HdmiInPortBoundsTest, AcceptsValidCacheReadBoundaries)
+{
+    dHdmiInImpl platform;
+    for (const int valid : { static_cast<int>(dsHDMI_IN_PORT_0),
+             static_cast<int>(dsHDMI_IN_PORT_MAX) - 1 }) {
+        const auto port = static_cast<HDMIInPort>(valid);
+        bool allm = false;
+        bool vrr = false;
+        EXPECT_EQ(Core::ERROR_NONE, platform.GetHDMIInEdid2AllmSupport(port, allm));
+        EXPECT_EQ(Core::ERROR_NONE, platform.GetVRRSupport(port, vrr));
     }
 }
 

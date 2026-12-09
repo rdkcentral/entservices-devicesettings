@@ -303,10 +303,10 @@ public:
         return retCode;
     }
 
-    uint32_t GetVideoPortResolution(const int32_t handle, VideoPortResolution& resolution) override
+    uint32_t GetVideoPortResolution(const int32_t handle, VideoPortResolution& resolution, const bool persist) override
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
-        DSLOG_INFO(" handle=%d", handle);
+        DSLOG_INFO(" handle=%d, persist=%s", handle, persist ? "true" : "false");
 
         dsVideoPortType_t portType = dsVIDEOPORT_TYPE_MAX;
         if (!resolvePortTypeByHandle(handle, portType)) {
@@ -314,12 +314,12 @@ public:
             return retCode;
         }
 
-        // Legacy dsVideoPort.c behavior:
-        // - HDMI/INTERNAL: use HAL current resolution when connected, persist/cache fallback otherwise.
-        // - COMPONENT/BB/RF: return cached/persisted resolution string.
+        // Legacy _dsGetResolution behavior:
+        // - HDMI/INTERNAL: persisted value when persist is set or the display is disconnected, else HAL current resolution.
+        // - COMPONENT/BB/RF: persisted value when persist is set, else the cached value.
         if (portType == dsVIDEOPORT_TYPE_COMPONENT || portType == dsVIDEOPORT_TYPE_BB || portType == dsVIDEOPORT_TYPE_RF) {
-            resolution = buildResolutionFromName(getCachedResolutionForPort(portType));
-            DSLOG_INFO(" returning cached analog resolution '%s'", resolution.name.c_str());
+            resolution = buildResolutionFromName(persist ? getPersistedResolutionForPort(portType) : getCachedResolutionForPort(portType));
+            DSLOG_INFO(" returning %s analog resolution '%s'", persist ? "persisted" : "cached", resolution.name.c_str());
             return WPEFramework::Core::ERROR_NONE;
         }
 
@@ -329,9 +329,9 @@ public:
             DSLOG_ERR(" dsIsDisplayConnected failed with error: %d", connectedError);
         }
 
-        if (connectedError == dsERR_NONE && !isConnected) {
-            resolution = buildResolutionFromName(getCachedResolutionForPort(portType));
-            DSLOG_INFO(" display disconnected, returning cached resolution '%s'", resolution.name.c_str());
+        if (persist || (connectedError == dsERR_NONE && !isConnected)) {
+            resolution = buildResolutionFromName(getPersistedResolutionForPort(portType));
+            DSLOG_INFO(" returning persisted resolution '%s' (persist=%d, connected=%d)", resolution.name.c_str(), persist, isConnected);
             return WPEFramework::Core::ERROR_NONE;
         }
 
@@ -340,11 +340,6 @@ public:
         dsError_t eError = dsGetResolution(handle, &dsResolution);
         if (eError == dsERR_NONE) {
             resolution = convertVideoPortResolution(dsResolution);
-            if (resolution.name.empty()) {
-                resolution = buildResolutionFromName(getCachedResolutionForPort(portType));
-            } else {
-                updateCachedResolutionForPort(portType, resolution.name);
-            }
             retCode = WPEFramework::Core::ERROR_NONE;
             DSLOG_INFO(" SUCCESS - current resolution '%s'", resolution.name.c_str());
         } else {
@@ -1438,6 +1433,7 @@ public:
         
         if (videoPort_isPlatInitialized && !videoPort_isInitialized) {
             DSLOG_INFO("VideoPort platform callback Initialization");
+            bool callbacksRegistered = true;
             
             // Register Resolution Pre/Post Change callbacks
             if (bundle.OnResolutionPreChange) {
@@ -1466,8 +1462,10 @@ public:
                 if (dsERR_NONE == eReturn && handle != 0) {
                     DSLOG_INFO("Registering HDCP status callback with handle: %p", (void*)handle);
                     const dsError_t callbackError = dsRegisterHdcpStatusCallback(handle, VideoPortHDCPStatusCallback);
+                    DEBUG_LOG("VideoPort HDCP callback registration result=%d", callbackError);
                     if (callbackError != dsERR_NONE) {
                         DSLOG_ERR("dsRegisterHdcpStatusCallback failed with error: %d", callbackError);
+                        callbacksRegistered = false;
                     }
                     if (profileType == STB) {
                         char hdcpKey[HDCP_KEY_MAX_SIZE] = {0};
@@ -1481,6 +1479,7 @@ public:
                     }
                 } else {
                     DSLOG_ERR("Failed to get video port handle for HDCP callback registration");
+                    callbacksRegistered = false;
                 }
             }
             
@@ -1492,11 +1491,17 @@ public:
                 dsError_t eRet = VideoPortRegisterVideoFormatUpdateCB(VideoPortVideoFormatUpdateCallback);
                 if (dsERR_NONE != eRet) {
                     DSLOG_ERR("VideoPortRegisterVideoFormatUpdateCB failed with error: %d", eRet);
+                    callbacksRegistered = false;
                 } else {
                     DSLOG_INFO("Video format update callback registered successfully");
                 }
             }
             
+            DEBUG_LOG("VideoPort requested callback setup success=%d", callbacksRegistered);
+            if (!callbacksRegistered) {
+                DSLOG_ERR("VideoPort callback registration incomplete; initialization can be retried");
+                return;
+            }
             videoPort_isInitialized = 1;
             DSLOG_INFO("VideoPort platform callback Initialization done");
         } else {
@@ -1549,8 +1554,15 @@ public:
             if (force4KDisabled.compare("true") == 0) {
                 DSLOG_INFO("4K support is force disabled via persistence — applying to HAL");
                 intptr_t hdmiHandle = 0;
-                if (dsGetVideoPort(dsVIDEOPORT_TYPE_HDMI, 0, &hdmiHandle) == dsERR_NONE) {
-                    dsSetForceDisable4KSupport(hdmiHandle, true);
+                const dsError_t lookupError = dsGetVideoPort(dsVIDEOPORT_TYPE_HDMI, 0, &hdmiHandle);
+                if (lookupError == dsERR_NONE) {
+                    const dsError_t error = dsSetForceDisable4KSupport(hdmiHandle, true);
+                    DEBUG_LOG("VideoPort persisted force-disable-4K application result=%d", error);
+                    if (error != dsERR_NONE) {
+                        DSLOG_ERR("Failed to apply persisted force-disable-4K setting: %d", error);
+                    }
+                } else {
+                    DSLOG_ERR("Failed to get HDMI port for persisted force-disable-4K setting: %d", lookupError);
                 }
             }
             
@@ -1716,7 +1728,7 @@ public:
         DSLOG_INFO(" pixelResolution=%d", resolution->pixelResolution);
         
         // Convert dsVideoPortResolution_t to ResolutionChange structure - based on dsVideoPort.c
-        ResolutionChange resolutionChange;
+        ResolutionChange resolutionChange{};
         switch(resolution->pixelResolution) {
             case dsVIDEO_PIXELRES_720x480:
                 resolutionChange.width = 720;
@@ -1766,7 +1778,7 @@ public:
 
         DSLOG_INFO(" pixelResolution=%d", resolution->pixelResolution);
 
-        ResolutionChange resolutionChange;
+        ResolutionChange resolutionChange{};
         switch(resolution->pixelResolution) {
             case dsVIDEO_PIXELRES_720x480:
                 resolutionChange.width = 720;
@@ -1882,6 +1894,29 @@ private:
     static std::string defaultResolutionByProfile()
     {
         return (profileType == TV) ? DS_VP_DEFAULT_RESOLUTION_2160P : DS_VP_DEFAULT_RESOLUTION_1080P;
+    }
+
+    static std::string getPersistedResolutionForPort(const dsVideoPortType_t portType)
+    {
+        std::string defaultResolution = defaultResolutionByProfile();
+        device::HostPersistence& persistence = device::HostPersistence::getInstance();
+        switch (portType) {
+            case dsVIDEOPORT_TYPE_HDMI:
+            case dsVIDEOPORT_TYPE_INTERNAL:
+                return persistence.getProperty("HDMI0.resolution", defaultResolution);
+            case dsVIDEOPORT_TYPE_COMPONENT:
+#ifdef HAS_ONLY_COMPOSITE
+                return persistence.getProperty("Baseband0.resolution", defaultResolution);
+#else
+                return persistence.getProperty("COMPONENT0.resolution", defaultResolution);
+#endif
+            case dsVIDEOPORT_TYPE_BB:
+                return persistence.getProperty("Baseband0.resolution", defaultResolution);
+            case dsVIDEOPORT_TYPE_RF:
+                return persistence.getProperty("RF0.resolution", defaultResolution);
+            default:
+                return defaultResolution;
+        }
     }
 
     static std::string getCachedResolutionForPort(const dsVideoPortType_t portType)
@@ -2257,7 +2292,7 @@ private:
             if (portType == dsVIDEOPORT_TYPE_HDMI || portType == dsVIDEOPORT_TYPE_INTERNAL) {
                 device::HostPersistence::getInstance().persistHostProperty("HDMI0.resolution", resolutionName);
                 DSLOG_INFO("Persisted HDMI resolution: %s", resolutionName.c_str());
-                _dsHDMIResolution = resolutionName;
+                _dsHDMIResolution = std::move(resolutionName);
                 
                 /* dsVideoPort.c persistResolution: compatibility is ALWAYS checked (cache always
                  * updated); only the disk persistence of the cross-port resolution is gated by forceCompatible. */
@@ -2265,7 +2300,6 @@ private:
                     DSLOG_INFO("HDMI Resolution is not Compatible with Analog ports");
                     std::string compatibleResolution = getCompatibleAnalogResolution(resolution);
                     DSLOG_INFO("New Compatible resolution is %s", compatibleResolution.c_str());
-                    _dsCompResolution = compatibleResolution;
                     if (forceCompatible) {
                         #ifdef HAS_ONLY_COMPOSITE
                             device::HostPersistence::getInstance().persistHostProperty("Baseband0.resolution", compatibleResolution);
@@ -2273,6 +2307,7 @@ private:
                             device::HostPersistence::getInstance().persistHostProperty("COMPONENT0.resolution", compatibleResolution);
                         #endif
                     }
+                    _dsCompResolution = std::move(compatibleResolution);
                 } else {
                     DSLOG_INFO("HDMI and Analog Ports Resolutions are Compatible");
                 }
@@ -2289,10 +2324,10 @@ private:
                     DSLOG_INFO("HDMI Resolution is not Compatible with Analog ports");
                     std::string compatibleResolution = getCompatibleHDMIResolution(resolution);
                     DSLOG_INFO("New Compatible resolution is %s", compatibleResolution.c_str());
-                    _dsHDMIResolution = compatibleResolution;
                     if (forceCompatible) {
                         device::HostPersistence::getInstance().persistHostProperty("HDMI0.resolution", compatibleResolution);
                     }
+                    _dsHDMIResolution = std::move(compatibleResolution);
                 } else {
                     DSLOG_INFO("HDMI and Analog Ports Resolutions are Compatible");
                 }
@@ -2312,7 +2347,7 @@ private:
                 /* dsVideoPort.c: _dsSetResolution RF case persists RF0.resolution */
                 device::HostPersistence::getInstance().persistHostProperty("RF0.resolution", resolutionName);
                 DSLOG_INFO("Persisted RF resolution: %s", resolutionName.c_str());
-                _dsRFResolution = resolutionName;
+                _dsRFResolution = std::move(resolutionName);
 
                 if (!IsCompatibleResolution(resolution.pixelResolution, getPixelResolutionByName(_dsHDMIResolution))) {
                     std::string compatibleResolution = getCompatibleHDMIResolution(resolution);
