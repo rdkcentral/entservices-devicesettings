@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <atomic>
 #include <mutex>
 #include <unistd.h>
 #include "dFPD.h"
@@ -56,6 +57,15 @@ static _FPDSettings_t srvFPDSettings[dsFPD_INDICATOR_MAX];
 static dsFPDBrightness_t _dsPowerBrightness = dsFPD_BRIGHTNESS_MAX;
 static dsFPDBrightness_t _dsTextBrightness  = dsFPD_BRIGHTNESS_MAX;
 static dsFPDColor_t      _dsPowerLedColor   = dsFPD_COLOR_BLUE;
+
+#ifdef ENABLE_FPD_DEFERRED_BRIGHTNESS
+// Set once the first SetFPDBrightness() has reached the HAL. Until then GetFPDBrightness()
+// must not touch the HAL (dsFPInit() interrupts the boot-time LED blink/breathing pattern).
+static std::atomic<bool> fpd_brightnessSetOnce{false};
+// Separate flag for colour: set once the first SetFPDColor() has reached the HAL. Until then
+// GetFPDColor() must not touch the HAL either, independently of the brightness flag above.
+static std::atomic<bool> fpd_colorSetOnce{false};
+#endif
 
 class dFPDImpl : public hal::dFPD::IPlatform {
 
@@ -211,6 +221,9 @@ public:
             DSLOG_ERR(" FPD HAL not initialised");
             return retCode;
         }
+#ifdef ENABLE_FPD_DEFERRED_BRIGHTNESS
+        fpd_brightnessSetOnce = true;
+#endif
         
         if (static_cast<int>(indicator) < dsFPD_INDICATOR_MAX && brightNess <= dsFPD_BRIGHTNESS_MAX) {
             dsError_t eError = dsSetFPBrightness(static_cast<dsFPDIndicator_t>(indicator), static_cast<dsFPDBrightness_t>(brightNess));
@@ -244,10 +257,50 @@ public:
         return retCode;
     }
 
+#ifdef ENABLE_FPD_DEFERRED_BRIGHTNESS
+    /*
+     * Brightness reported before the first SetFPDBrightness(), without initialising the HAL.
+     * Persisted Power.brightness (dsFPD_BRIGHTNESS_DEFAULT if no entry) is combined with
+     * PowerStateBeforeReboot and the RDK profile:
+     *   TV  + ON     -> 0           STB + ON     -> persisted
+     *   TV  + not ON -> persisted   STB + not ON -> 0
+     */
+    uint32_t GetBrightnessBeforeFirstSet()
+    {
+        int persisted = dsFPD_BRIGHTNESS_DEFAULT;
+        try {
+            persisted = atoi(device::HostPersistence::getInstance().getProperty("Power.brightness").c_str());
+            if (persisted == dsFPD_BRIGHTNESS_MAX) {
+                persisted = dsFPD_BRIGHTNESS_DEFAULT;
+            }
+        } catch (...) {
+            DSLOG_INFO(" Power.brightness not persisted, using default %d", persisted);
+        }
+
+        // Not fetched yet (PowerManager not connected) is treated as not ON, matching the STANDBY fallback in DSPwrEventListener.
+        const bool isOn = (PowerRebootState::Get() == PowerRebootState::ON);
+        const bool isTV = (profileType == TV);
+        const uint32_t brightness = (isOn == isTV) ? 0 : static_cast<uint32_t>(persisted);
+        DSLOG_INFO(" persisted=%d powerOnBeforeReboot=%d profileTV=%d -> brightness %u",
+                persisted, static_cast<int>(PowerRebootState::Get()), isTV, brightness);
+        return brightness;
+    }
+#endif
+
     uint32_t GetFPDBrightness(const FPDIndicator indicator, uint32_t &brightNess, const bool persist) override
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" indicator %d, persist=%s", static_cast<int>(indicator), persist ? "true" : "false");
+#ifdef ENABLE_FPD_DEFERRED_BRIGHTNESS
+        if (!fpd_brightnessSetOnce.load()) {
+            if (static_cast<int>(indicator) < dsFPD_INDICATOR_MAX) {
+                brightNess = GetBrightnessBeforeFirstSet();
+                return WPEFramework::Core::ERROR_NONE;
+            }
+            DSLOG_ERR(" Invalid indicator %d", static_cast<int>(indicator));
+            return retCode;
+        }
+#endif
         if (!EnsurePlatInit()) {
             DSLOG_ERR(" FPD HAL not initialised");
             return retCode;
@@ -287,6 +340,11 @@ public:
             DSLOG_ERR(" FPD HAL not initialised");
             return retCode;
         }
+#ifdef ENABLE_FPD_DEFERRED_BRIGHTNESS
+        // SetFPDState drives dsSetFPBrightness() below, i.e. it establishes a real HAL
+        // brightness the same way SetFPDBrightness() does — stop returning the deferred default.
+        fpd_brightnessSetOnce = true;
+#endif
         
         if (static_cast<int>(indicator) < dsFPD_INDICATOR_MAX) {
             dsError_t eError = dsERR_NONE;
@@ -338,10 +396,47 @@ public:
         return retCode;
     }
 
+#ifdef ENABLE_FPD_DEFERRED_BRIGHTNESS
+    /*
+     * Colour reported before the first SetFPDColor(), without initialising the HAL.
+     * Persisted Power.Color (BLUE if no entry), same parsing as EnsurePlatInit().
+     */
+    uint32_t GetColorBeforeFirstSet()
+    {
+        std::string colorStr;
+        try {
+            colorStr = device::HostPersistence::getInstance().getProperty("Power.Color");
+        } catch (...) {
+            colorStr = "BLUE";
+        }
+
+        dsFPDColor_t color;
+        if      (colorStr == "GREEN")  color = dsFPD_COLOR_GREEN;
+        else if (colorStr == "RED")    color = dsFPD_COLOR_RED;
+        else if (colorStr == "YELLOW") color = dsFPD_COLOR_YELLOW;
+        else if (colorStr == "ORANGE") color = dsFPD_COLOR_ORANGE;
+        else                           color = dsFPD_COLOR_BLUE;
+
+        DSLOG_INFO(" Power.Color=%s -> color %d (deferred, HAL not initialised)",
+                colorStr.c_str(), static_cast<int>(color));
+        return static_cast<uint32_t>(color);
+    }
+#endif
+
     uint32_t GetFPDColor(const FPDIndicator indicator, uint32_t &color) override
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" indicator %d", static_cast<int>(indicator));
+#ifdef ENABLE_FPD_DEFERRED_BRIGHTNESS
+        if (!fpd_colorSetOnce.load()) {
+            if (static_cast<int>(indicator) < dsFPD_INDICATOR_MAX) {
+                color = GetColorBeforeFirstSet();
+                return WPEFramework::Core::ERROR_NONE;
+            }
+            DSLOG_ERR(" Invalid indicator %d", static_cast<int>(indicator));
+            return retCode;
+        }
+#endif
         if (!EnsurePlatInit()) {
             DSLOG_ERR(" FPD HAL not initialised");
             return retCode;
@@ -377,6 +472,9 @@ public:
             DSLOG_ERR(" FPD HAL not initialised");
             return retCode;
         }
+#ifdef ENABLE_FPD_DEFERRED_BRIGHTNESS
+        fpd_colorSetOnce = true;
+#endif
         
         if (static_cast<int>(indicator) < dsFPD_INDICATOR_MAX && dsFPDColor_isValid(color)) {
             dsError_t eError = dsSetFPColor(static_cast<dsFPDIndicator_t>(indicator), static_cast<dsFPDColor_t>(color));

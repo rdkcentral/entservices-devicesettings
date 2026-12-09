@@ -401,6 +401,11 @@ void DSPwrEventListener::PwrControllerFetchNinitStateValues()
     // Note: _curState is already set in InitializePowerManager from GetPowerState
     DSLOG_INFO("Current Power State: %d, Power State Before Reboot: %d", _curState, powerStateBeforeReboot);
 
+#ifdef ENABLE_FPD_DEFERRED_BRIGHTNESS
+    // Consumed by dFPDImpl::GetFPDBrightness() until the first SetFPDBrightness()
+    PowerRebootState::Set(PowerState::POWER_STATE_ON == powerStateBeforeReboot);
+#endif
+
     if (nullptr != ux) {
         ux->ApplyPostRebootConfig(_curState, powerStateBeforeReboot);
     }
