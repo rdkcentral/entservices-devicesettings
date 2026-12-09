@@ -27,6 +27,7 @@
 #include <string>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <mutex>
 #include <condition_variable>
 #include <thread>
@@ -47,6 +48,26 @@ typedef enum profile {
 } profile_t;
 
 extern profile_t profileType;
+
+#ifdef ENABLE_FPD_DEFERRED_BRIGHTNESS
+// PowerStateBeforeReboot as reported by PowerManager, set once at boot by DSPwrEventListener
+// and consumed by dFPDImpl::GetFPDBrightness() until the first SetFPDBrightness()/SetFPDState().
+// Header-only Meyers singleton wrapper — avoids a plain `extern` global split across TUs.
+class PowerRebootState {
+public:
+    enum Value { UNKNOWN = -1, NOT_ON = 0, ON = 1 };
+
+    static void Set(bool wasOn) { storage().store(wasOn ? ON : NOT_ON); }
+    static Value Get() { return static_cast<Value>(storage().load()); }
+
+private:
+    static std::atomic<int>& storage()
+    {
+        static std::atomic<int> value{UNKNOWN};
+        return value;
+    }
+};
+#endif
 
 // Wraps a single HAL event callback (std::function) with its own independent
 // mutex/condition-variable pair, so that:
