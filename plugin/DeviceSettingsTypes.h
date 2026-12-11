@@ -49,10 +49,7 @@ typedef enum profile {
 
 extern profile_t profileType;
 
-#ifdef ENABLE_FPD_DEFERRED_BRIGHTNESS
-// PowerStateBeforeReboot as reported by PowerManager, set once at boot by DSPwrEventListener
-// and consumed by dFPDImpl::GetFPDBrightness() until the first SetFPDBrightness()/SetFPDState().
-// Header-only Meyers singleton wrapper — avoids a plain `extern` global split across TUs.
+// PowerStateBeforeReboot as reported by PowerManager, set at boot by DSPwrEventListener.
 class PowerRebootState {
 public:
     enum Value { UNKNOWN = -1, NOT_ON = 0, ON = 1 };
@@ -67,7 +64,6 @@ private:
         return value;
     }
 };
-#endif
 
 // Wraps a single HAL event callback (std::function) with its own independent
 // mutex/condition-variable pair, so that:
