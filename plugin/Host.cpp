@@ -28,6 +28,8 @@
 #include "secure_wrapper.h"
 #include "Host.h"
 #include "hal/dHostImpl.h"
+#include "hal/dHostAIDLImpl.h"
+#include "HalFactoryUtility.h"
 
 Host::Host(std::shared_ptr<IPlatform> platform)
     : _platform(std::move(platform))
@@ -36,6 +38,15 @@ Host::Host(std::shared_ptr<IPlatform> platform)
 }
 
 Host Host::Create() {
+    ENTRY_LOG;
+    if (((profileType == TV) && HalFactoryUtility::isAidlServiceAvailable(android::String16(
+            com::rdk::hal::hdmiinput::IHDMIInputManager::serviceName().c_str())))
+        || ((profileType == STB) && HalFactoryUtility::isAidlServiceAvailable(android::String16(
+            com::rdk::hal::hdmioutput::IHDMIOutputManager::serviceName().c_str())))) {
+        DSLOG_INFO("Using AIDL HAL for Host");
+        return Host(std::make_shared<dHostAIDLImpl>());
+    }
+    DSLOG_INFO("Using RDKV HAL for Host");
     return Host(std::make_shared<dHostImpl>());
 }
 
@@ -47,6 +58,7 @@ void Host::Platform_init()
     if (_platform) {
         this->platform().setAllCallbacks(bundle);
         this->platform().getPersistenceValue();
+        this->platform().InitialiseHAL();
     }
 }
 
@@ -75,4 +87,4 @@ uint32_t Host::GetMS12ConfigType(string &ms12Config) {
         DSLOG_ERR("FAILED - result=%u", result);
     }
     return result;
-} // namespace end
+}

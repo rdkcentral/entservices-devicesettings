@@ -35,8 +35,6 @@
 #include <WPEFramework/interfaces/IDeviceSettingsHost.h>
 #include "DeviceSettingsTypes.h"
 
-
-
 // Static global variables from dsHost.cpp conversion
 static int host_isInitialized = 0;
 static int host_isPlatInitialized = 0;
@@ -82,7 +80,7 @@ public:
         return instance;
     }
 
-    void InitialiseHAL()
+    void InitialiseHAL() override
     {
         // Note: host_isInitialized should only be set in setAllCallbacks after callback registration
         // Don't set it here as it prevents callback registration condition from working
@@ -102,7 +100,7 @@ public:
         }
     }
 
-    void DeInitialiseHAL()
+    void DeInitialiseHAL() override
     {
         if (host_isPlatInitialized) {
             host_isPlatInitialized = 0;
