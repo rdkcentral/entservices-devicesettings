@@ -105,6 +105,11 @@ namespace Plugin {
         // Set the static instance for backward compatibility (if still needed)
         DeviceSettingsImp::_instance = this;
 
+#ifdef DEVICESETTINGS_OOP_MODE
+        /* Set DeviceSettingsManager Out-Process name to be DsMgrPlugin */
+        Core::ProcessInfo().Name("DsMgrPlugin");
+#endif
+
         // Matches iarmmgrs dsMgr.c DSMgr_Start(): TELEMETRY_INIT(IARM_BUS_DSMGR_NAME)
         TELEMETRY_INIT("DSMgr");
 

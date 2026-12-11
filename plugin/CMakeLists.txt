@@ -106,6 +106,11 @@ target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE
 
 target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE GLIB_AVAILABLE DS_AUDIO_SETTINGS_PERSISTENCE)
 
+# "Local" mode means out-of-process (dedicated host); guard OOP-only code with this define.
+if(PLUGIN_DEVICESETTINGS_MODE STREQUAL "Local")
+    target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE DEVICESETTINGS_OOP_MODE)
+endif()
+
 set_target_properties(${PLUGIN_IMPLEMENTATION} PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED YES)
