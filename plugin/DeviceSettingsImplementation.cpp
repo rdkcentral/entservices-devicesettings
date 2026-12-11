@@ -105,7 +105,7 @@ namespace Plugin {
         // Set the static instance for backward compatibility (if still needed)
         DeviceSettingsImp::_instance = this;
 
-#ifndef DEVICESETTINGS_IN_PROCESS
+#ifdef DEVICESETTINGS_OOP_MODE
         /* Set DeviceSettingsManager Out-Process name to be DsMgrPlugin */
         Core::ProcessInfo().Name("DsMgrPlugin");
 #endif
