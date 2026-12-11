@@ -106,6 +106,11 @@ target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE
 
 target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE GLIB_AVAILABLE DS_AUDIO_SETTINGS_PERSISTENCE)
 
+# "Off" mode means in-process (shared host); guard OOP-only code with this define.
+if(PLUGIN_DEVICESETTINGS_MODE STREQUAL "Off")
+    target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE DEVICESETTINGS_IN_PROCESS)
+endif()
+
 set_target_properties(${PLUGIN_IMPLEMENTATION} PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED YES)
