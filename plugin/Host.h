@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "Module.h"
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
