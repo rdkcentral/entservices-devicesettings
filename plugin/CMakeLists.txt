@@ -106,6 +106,12 @@ target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE
 
 target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE GLIB_AVAILABLE DS_AUDIO_SETTINGS_PERSISTENCE)
 
+# Default: keeps boot-time LED blink/breathing running. ON disables it.
+option(DISABLE_FPD_BOOT_BLINK "Disable FPD boot-time blink protection (eager HAL init)" OFF)
+if(DISABLE_FPD_BOOT_BLINK)
+    target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE DISABLE_FPD_BOOT_BLINK)
+endif()
+
 # "Local" mode means out-of-process (dedicated host); guard OOP-only code with this define.
 if(PLUGIN_DEVICESETTINGS_MODE STREQUAL "Local")
     target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE DEVICESETTINGS_OOP_MODE)
