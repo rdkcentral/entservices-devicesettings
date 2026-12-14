@@ -401,6 +401,8 @@ void DSPwrEventListener::PwrControllerFetchNinitStateValues()
     // Note: _curState is already set in InitializePowerManager from GetPowerState
     DSLOG_INFO("Current Power State: %d, Power State Before Reboot: %d", _curState, powerStateBeforeReboot);
 
+    PowerRebootState::Set(PowerState::POWER_STATE_ON == powerStateBeforeReboot);
+
     if (nullptr != ux) {
         ux->ApplyPostRebootConfig(_curState, powerStateBeforeReboot);
     }

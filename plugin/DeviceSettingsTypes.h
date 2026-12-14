@@ -27,6 +27,7 @@
 #include <string>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <mutex>
 #include <condition_variable>
 #include <thread>
@@ -47,6 +48,22 @@ typedef enum profile {
 } profile_t;
 
 extern profile_t profileType;
+
+// PowerStateBeforeReboot as reported by PowerManager, set at boot by DSPwrEventListener.
+class PowerRebootState {
+public:
+    enum Value { UNKNOWN = -1, NOT_ON = 0, ON = 1 };
+
+    static void Set(bool wasOn) { storage().store(wasOn ? ON : NOT_ON); }
+    static Value Get() { return static_cast<Value>(storage().load()); }
+
+private:
+    static std::atomic<int>& storage()
+    {
+        static std::atomic<int> value{UNKNOWN};
+        return value;
+    }
+};
 
 // Wraps a single HAL event callback (std::function) with its own independent
 // mutex/condition-variable pair, so that:
