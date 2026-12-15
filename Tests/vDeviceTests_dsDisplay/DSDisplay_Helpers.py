@@ -393,7 +393,7 @@ def aspect(expected="16x9", video_display="HDMI0", omit_params=False):
 
 def reject_invalid_vcomponent_configuration(yaml_name, verify_aspect=False):
     baseline = capture_edid_baseline()
-    previous_aspect = aspect() if verify_aspect else None
+    previous_aspect = aspect(expected=None) if verify_aspect else None
     status, body = send_invalid_vcomponent_command(yaml_name)
     if status == VCOMPONENT_NO_HTTP_ACK:
         log_warning(
@@ -401,11 +401,11 @@ def reject_invalid_vcomponent_configuration(yaml_name, verify_aspect=False):
             "validating state preservation through readback"
         )
     if verify_aspect:
-        check(aspect() == previous_aspect,
+        check(aspect(expected=None) == previous_aspect,
               f"{yaml_name}: invalid configuration changed the display aspect")
     read_edid(baseline)
-    check(status == VCOMPONENT_NO_HTTP_ACK or 400 <= status < 500,
-          f"{yaml_name}: expected no HTTP acknowledgement or HTTP 4xx, "
+    check(400 <= status < 500,
+           f"{yaml_name}: expected explicit HTTP 4xx rejection, "
           f"got HTTP {status}: {body}")
     return status, body
 

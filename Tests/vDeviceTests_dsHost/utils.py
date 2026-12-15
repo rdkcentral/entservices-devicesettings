@@ -24,7 +24,7 @@ if EVENT_TIMEOUT <= 0:
     raise ValueError("DSHost event timeout must be positive")
 
 BASE_DIR = Path(__file__).resolve().parent
-PORT0_HOTPLUG_YAML = Path("vcomponent_configurations/commands/hdmioutput_hotplug_state.yaml")
+PORT0_HOTPLUG_YAML = BASE_DIR/"vcomponent_configurations/commands/hdmioutput_hotplug_state.yaml"
 
 
 def get_rdk_profile():

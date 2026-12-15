@@ -125,7 +125,9 @@ int32_t ExtractIntProperty(const std::optional<PropertyValue>& value, int32_t de
 bool GetIntProperty(const android::sp<HdmiOutput::IHDMIOutput>& output, const HdmiOutput::Property property, int32_t& result)
 {
     std::optional<PropertyValue> value;
-    if (!output->getProperty(property, &value).isOk() || !value.has_value()) {
+         if (!output->getProperty(property, &value).isOk() || !value.has_value()
+         || !value->value.has_value()
+         || value->value->getTag() != PropertyValue::Value::intValue){
         return false;
     }
     result = ExtractIntProperty(value, 0);
@@ -279,7 +281,9 @@ bool ParseEdid(const std::vector<uint8_t>& raw, ParsedEdid& parsed)
         for (const auto& platformResolution : platformResolutions) {
             for (const auto& resolution : parsed.resolutions) {
                 if (ResolutionNamesMatch(platformResolution.name, resolution.name)) {
-                    filtered.push_back(resolution);
+                    auto supportedResolution = resolution;
+                    supportedResolution.name = platformResolution.name;
+                    filtered.push_back(std::move(supportedResolution));
                 }
             }
         }

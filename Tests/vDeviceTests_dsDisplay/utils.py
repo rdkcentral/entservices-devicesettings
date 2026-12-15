@@ -387,6 +387,8 @@ class _WebSocket:
     def __init__(self, connection):
         self.connection = connection
         self.buffer = bytearray()
+        self._message = bytearray()
+        self._message_opcode = None
 
     @classmethod
     def connect(cls, endpoint, timeout):
@@ -436,15 +438,45 @@ class _WebSocket:
             connection.close()
             raise
 
-    def _exact(self, count):
+    def _fill(self, count):
         while len(self.buffer) < count:
             chunk = self.connection.recv(max(4096, count - len(self.buffer)))
             if not chunk:
                 raise ConnectionError("WebSocket connection closed")
             self.buffer.extend(chunk)
-        result = bytes(self.buffer[:count])
-        del self.buffer[:count]
-        return result
+
+    @property
+    def has_incomplete_message(self):
+        return bool(self.buffer) or self._message_opcode is not None
+
+    def _receive_frame(self):
+        self._fill(2)
+        first, second = self.buffer[:2]
+        offset = 2
+        length = second & 127
+        if length == 126:
+            self._fill(offset + 2)
+            length = struct.unpack("!H", self.buffer[offset:offset + 2])[0]
+            offset += 2
+        elif length == 127:
+            self._fill(offset + 8)
+            length = struct.unpack("!Q", self.buffer[offset:offset + 8])[0]
+            offset += 8
+        if length > 1024 * 1024:
+            raise ValueError("WebSocket frame too large")
+
+        mask = None
+        if second & 0x80:
+            self._fill(offset + 4)
+            mask = bytes(self.buffer[offset:offset + 4])
+            offset += 4
+
+        self._fill(offset + length)
+        data = bytes(self.buffer[offset:offset + length])
+        del self.buffer[:offset + length]
+        if mask:
+            data = bytes(value ^ mask[i % 4] for i, value in enumerate(data))
+        return first, data
 
     def send(self, value):
         payload = json.dumps(value).encode("utf-8")
@@ -466,34 +498,32 @@ class _WebSocket:
         )
 
     def receive(self):
-        chunks = bytearray()
         while True:
-            first, second = self._exact(2)
-            length = second & 127
-            if length == 126:
-                length = struct.unpack("!H", self._exact(2))[0]
-            elif length == 127:
-                length = struct.unpack("!Q", self._exact(8))[0]
-            if length > 1024 * 1024:
-                raise ValueError("WebSocket frame too large")
-            mask = self._exact(4) if second & 0x80 else None
-            data = self._exact(length)
-            if mask:
-                data = bytes(v ^ mask[i % 4] for i, v in enumerate(data))
+            first, data = self._receive_frame()
             opcode = first & 15
             if opcode == 8:
                 raise ConnectionError("WebSocket closed")
             if opcode == 9:
                 self._frame(10, data)
                 continue
-            if opcode == 1:
-                chunks = bytearray(data)
+            if opcode in (1, 2):
+                if self._message_opcode is not None:
+                    raise ValueError("New WebSocket message before final continuation")
+                self._message_opcode = opcode
+                self._message = bytearray(data)
             elif opcode == 0:
-                chunks.extend(data)
+                if self._message_opcode is None:
+                    raise ValueError("Unexpected WebSocket continuation frame")
+                self._message.extend(data)
             else:
                 continue
             if first & 0x80:
-                return json.loads(chunks.decode("utf-8"))
+                message_opcode = self._message_opcode
+                message = bytes(self._message)
+                self._message.clear()
+                self._message_opcode = None
+                if message_opcode == 1:
+                    return json.loads(message.decode("utf-8"))
 
     def close(self):
         try:
@@ -546,6 +576,10 @@ class JsonRpcEventListener:
             try:
                 message = self._socket.receive()
             except socket.timeout:
+                if self._socket.has_incomplete_message:
+                    raise ConnectionError(
+                        "Timed out while receiving an incomplete WebSocket message"
+                    )
                 return None
             if isinstance(message, dict) and predicate(message):
                 return message

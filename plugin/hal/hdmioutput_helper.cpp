@@ -537,9 +537,10 @@ void HdmiOutputHelper::OnHotPlug(const int32_t id, const bool connected)
         if (it == _entries.end()) {
             return;
         }
+        if (!connected || !it->second.hotPlug.has_value() || *it->second.hotPlug != connected) {
+            it->second.edid.reset();
+        }
         it->second.hotPlug = connected;
-        // A new HPD event means a different sink may be attached; its EDID follows via onEDID().
-        it->second.edid.reset();
     }
     _edidCv.notify_all();
     for (auto& subscriber : SnapshotSubscribers(id)) {

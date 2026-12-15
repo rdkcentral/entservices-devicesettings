@@ -37,9 +37,9 @@ def run_test():
     start_time = time.perf_counter()
     log_info("Running TCID07_DefaultDisplaySelection")
     try:
-        explicit = aspect()
-        empty_params = aspect(video_display=None)
-        omitted = aspect(omit_params=True)
+        explicit = aspect(expected=None)
+        empty_params = aspect(expected=None, video_display=None)
+        omitted = aspect(expected=None, omit_params=True)
         check(explicit == empty_params == omitted, "default display differs from HDMI0")
     except (Unavailable, StimulusUnavailable) as exc:
         log_warning(f"TCID07_DefaultDisplaySelection Skipped: {exc}")
