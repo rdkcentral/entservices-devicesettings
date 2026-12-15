@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "Module.h"
 #include <functional>
 #include <map>
 #include <iostream>
