@@ -59,7 +59,7 @@ static int display_isPlatInitialized = 0;
 static bool isEdidCached = false;
 static bool isEdidBytesCached = false;
 static dsDisplayEDID_t s_edidStructCache;          // cache for GetDisplayEdid
-static unsigned char   s_edidBytesCache[1024] = {0}; // cache for GetDisplayEdidBytes
+static unsigned char   s_edidBytesCache[MAX_EDID_BYTES_LEN] = {0}; // cache for GetDisplayEdidBytes
 static int             s_edidBytesCacheLength = 0;
 static pthread_mutex_t dsDisplayLock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -268,11 +268,20 @@ public:
         }
         
         if (func != 0) {
-            int actualLength = edidBytesLength;
-            dsError_t eError = func(static_cast<intptr_t>(videoPortHandle), edidBytes, &actualLength);
-            if (eError == dsERR_NONE && actualLength <= edidBytesLength) {
-                retCode = WPEFramework::Core::ERROR_NONE;
-                DSLOG_INFO(" SUCCESS - actualLength=%d", actualLength);
+            // The HAL length is an output, not the capacity of the caller's RPC buffer.
+            unsigned char halEdidBytes[MAX_EDID_BYTES_LEN] = {0};
+            int actualLength = 0;
+            dsError_t eError = func(static_cast<intptr_t>(videoPortHandle), halEdidBytes, &actualLength);
+            if (eError == dsERR_NONE && actualLength > 0 &&
+                actualLength <= static_cast<int>(sizeof(halEdidBytes))) {
+                if (actualLength <= static_cast<int>(edidBytesLength)) {
+                    memcpy(edidBytes, halEdidBytes, actualLength);
+                    retCode = WPEFramework::Core::ERROR_NONE;
+                    DSLOG_INFO(" SUCCESS - actualLength=%d", actualLength);
+                } else {
+                    DSLOG_ERR(" Buffer too small - required %d bytes, provided %u", actualLength, edidBytesLength);
+                    retCode = WPEFramework::Core::ERROR_BAD_REQUEST;
+                }
             } else {
                 DSLOG_ERR(" FAILED - dsGetEDIDBytes error=%d, actualLength=%d", eError, actualLength);
             }
@@ -300,11 +309,17 @@ public:
          * (reset to false on dsDISPLAY_EVENT_DISCONNECTED). Checked under
          * dsDisplayLock since it is also written under the same lock below. */
         if (isEdidBytesCached && s_edidBytesCacheLength > 0 &&
-            s_edidBytesCacheLength <= static_cast<int>(edidLength)) {
-            memcpy(edIdBytes, s_edidBytesCache, s_edidBytesCacheLength);
-            DSLOG_INFO(" returning cached EDID bytes, length=%d", s_edidBytesCacheLength);
+            s_edidBytesCacheLength <= static_cast<int>(sizeof(s_edidBytesCache))) {
+            if (s_edidBytesCacheLength <= static_cast<int>(edidLength)) {
+                memcpy(edIdBytes, s_edidBytesCache, s_edidBytesCacheLength);
+                DSLOG_INFO(" returning cached EDID bytes, length=%d", s_edidBytesCacheLength);
+                retCode = WPEFramework::Core::ERROR_NONE;
+            } else {
+                DSLOG_ERR(" Buffer too small - required %d bytes, provided %u", s_edidBytesCacheLength, edidLength);
+                retCode = WPEFramework::Core::ERROR_BAD_REQUEST;
+            }
             pthread_mutex_unlock(&dsDisplayLock);
-            return WPEFramework::Core::ERROR_NONE;
+            return retCode;
         }
 
         // Use resolve method for dsGetEDIDBytes (matches dsDisplay.c pattern)
@@ -315,17 +330,24 @@ public:
         }
         
         if (func != 0) {
+            // The HAL may write the full EDID regardless of the RPC buffer capacity.
+            unsigned char halEdidBytes[MAX_EDID_BYTES_LEN] = {0};
             int actualLength = 0;
-            dsError_t eError = func(handle, edIdBytes, &actualLength);
+            dsError_t eError = func(handle, halEdidBytes, &actualLength);
             if (eError == dsERR_NONE && actualLength > 0 &&
-                actualLength <= static_cast<int>(edidLength) &&
-                actualLength <= static_cast<int>(sizeof(s_edidBytesCache))) {
+                actualLength <= static_cast<int>(sizeof(halEdidBytes))) {
                 /* Populate cache — mirrors dsDisplay.c isEdidBytesCached = true */
-                memcpy(s_edidBytesCache, edIdBytes, actualLength);
+                memcpy(s_edidBytesCache, halEdidBytes, actualLength);
                 s_edidBytesCacheLength = actualLength;
                 isEdidBytesCached = true;
-                retCode = WPEFramework::Core::ERROR_NONE;
-                DSLOG_INFO(" SUCCESS - actualLength=%d (cached)", actualLength);
+                if (actualLength <= static_cast<int>(edidLength)) {
+                    memcpy(edIdBytes, halEdidBytes, actualLength);
+                    retCode = WPEFramework::Core::ERROR_NONE;
+                    DSLOG_INFO(" SUCCESS - actualLength=%d (cached)", actualLength);
+                } else {
+                    DSLOG_ERR(" Buffer too small - required %d bytes, provided %u", actualLength, edidLength);
+                    retCode = WPEFramework::Core::ERROR_BAD_REQUEST;
+                }
             } else {
                 DSLOG_ERR(" FAILED - dsGetEDIDBytes error=%d, actualLength=%d", eError, actualLength);
             }
