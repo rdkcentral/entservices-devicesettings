@@ -41,6 +41,7 @@ Configuration:
   DSHOST_PROFILE                 STB/TV override for remote target execution
   DSHOST_DEVICE_PROPERTIES       profile file, default /etc/device.properties
   DSHOST_EDID_CONFIG             approved DSDisplay EDID YAML override
+  DSHOST_ALT_EDID_CONFIG         alternate EDID YAML override (TCID03)
   DSHOST_EXPECTED_MS12_CONFIG    optional exact persisted MS12 value
   HDMIOUT_VCOMPONENT_API_URL     default http://TARGET_HOST:8083/api/postKVP
   AUTO_ACTIVATE_PLUGINS=0        disable lifecycle management
@@ -52,9 +53,9 @@ fail a run.
 Profile selection
 -----------------
 The runner reads RDK_PROFILE from DSHOST_PROFILE, the RDK_PROFILE environment
-variable, or /etc/device.properties, in that order. STB-only cases TCID01 and
-TCID02 are skipped on TV. TCID04 is skipped unless the profile is TV.
-Profile-neutral MS12 case TCID03 runs on both.
+variable, or /etc/device.properties, in that order. STB-only cases TCID01,
+TCID02 and TCID03 are skipped on TV. TCID05 is skipped unless the profile is TV.
+Profile-neutral MS12 case TCID04 runs on both.
 Set DSHOST_PROFILE when the tests execute off-target and TARGET_HOST points to
 the device under test.
 
@@ -82,9 +83,13 @@ TCID01 Sends connected hotplug and the approved EDID, then verifies exact
 readHostEDID bytes through the STB dHostAIDLImpl success path.
 TCID02 Sends hotplug=false, verifies the EDID cache becomes unavailable and
 DisplaySettings exposes "unknown", then restores the approved EDID.
-TCID03 Validates CONFIG_Z/CONFIG_X/CONFIG_Y/CONFIG_NONE from persisted MS12 data.
+TCID03 On STB, establishes the approved EDID, then sends the alternate
+hdmioutput_edid_read_alt.yaml and verifies readHostEDID returns the new bytes.
+The approved EDID is restored afterwards. DSHOST_ALT_EDID_CONFIG overrides the
+alternate file path.
+TCID04 Validates CONFIG_Z/CONFIG_X/CONFIG_Y/CONFIG_NONE from persisted MS12 data.
 Set DSHOST_EXPECTED_MS12_CONFIG to require an exact configured value.
-TCID04 On TV, activates AVInput, writes back its existing port-0 EDID, then
+TCID05 On TV, activates AVInput, writes back its existing port-0 EDID, then
 verifies readHostEDID returns the same bytes through HDMIInput.getEDID.
 
 The suite intentionally does not deactivate DeviceSettings for negative cases.

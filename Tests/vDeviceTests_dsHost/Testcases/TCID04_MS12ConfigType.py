@@ -30,7 +30,7 @@ from utils import log_error, log_info, log_success, log_with_timing
 
 def run_test():
     start_time = time.perf_counter()
-    log_info("Running TCID03_MS12ConfigType")
+    log_info("Running TCID04_MS12ConfigType")
     try:
         config = read_ms12_config()
         expected = os.environ.get("DSHOST_EXPECTED_MS12_CONFIG", "").strip()

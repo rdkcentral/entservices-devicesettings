@@ -79,6 +79,10 @@ def _default_edid_config():
 DSHOST_EDID_CONFIG = os.environ.get(
     "DSHOST_EDID_CONFIG", _default_edid_config()
 )
+DSHOST_ALT_EDID_CONFIG = os.environ.get(
+    "DSHOST_ALT_EDID_CONFIG",
+    str(COMMANDS_DIR / "hdmioutput_edid_read_alt.yaml"),
+)
 HDMIOUT_VCOMPONENT_API_URL = os.environ.get(
     "HDMIOUT_VCOMPONENT_API_URL"
 ) or f"http://{TARGET_HOST}:{os.environ.get('HDMIOUT_VCOMPONENT_PORT', '8083')}/api/postKVP"

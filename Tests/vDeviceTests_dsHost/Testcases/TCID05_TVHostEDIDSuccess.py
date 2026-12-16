@@ -50,7 +50,7 @@ HOST_EDID_SIZE = 256
 
 def run_test():
     start_time = time.perf_counter()
-    log_info("Running TCID04_TVHostEDIDSuccess")
+    log_info("Running TCID05_TVHostEDIDSuccess")
     try:
         response = send_curl_command(DSHostApis.read_avinput_edid(PORT))
         parsed = parse_avinput_edid(response)

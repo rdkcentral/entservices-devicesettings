@@ -36,8 +36,9 @@ SUITES = {
         "tests": [
             "TCID01_STBHostEDIDSuccess",
             "TCID02_STBHostEDIDDisconnect",
-            "TCID03_MS12ConfigType",
-            "TCID04_TVHostEDIDSuccess",
+            "TCID03_STBHostEDIDUpdate",
+            "TCID04_MS12ConfigType",
+            "TCID05_TVHostEDIDSuccess",
         ],
     },
 }
