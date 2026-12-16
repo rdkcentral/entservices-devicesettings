@@ -301,7 +301,7 @@ bool UXControllerTvEu::ApplyPowerStateChangeConfig(PowerState newState,
 {
     bool ret = true;
     SyncDisplayPortsWithPowerState(newState);
-    ret = SetBootloaderPatternInternal((WPEFramework::Exchange::IPowerManager::POWER_STATE_ON == newState ? mfrBL_PATTERN_NORMAL : mfrBL_PATTERN_SILENT_LED_ON));
+    ret = SetBootloaderPatternInternal(mfrBL_PATTERN_NORMAL);
     return ret;
 }
 
@@ -413,7 +413,7 @@ bool UXControllerTv::ApplyPowerStateChangeConfig(PowerState newState,
     _mutex.unlock();
 
     SyncDisplayPortsWithPowerState(newState);
-    bool ret = SetBootloaderPatternInternal((WPEFramework::Exchange::IPowerManager::POWER_STATE_ON == newState ? mfrBL_PATTERN_NORMAL : mfrBL_PATTERN_SILENT_LED_ON));
+    bool ret = SetBootloaderPatternInternal(mfrBL_PATTERN_NORMAL);
     return ret;
 }
 
