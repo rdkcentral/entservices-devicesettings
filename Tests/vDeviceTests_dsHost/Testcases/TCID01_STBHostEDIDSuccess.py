@@ -1,4 +1,24 @@
-"""Verify the STB dHostAIDLImpl success path returns the approved EDID."""
+"""
+TCID01 - Verify successful host EDID retrieval on an STB.
+
+Client API:
+    org.rdk.DisplaySettings.1.readHostEDID
+
+Server API path:
+    DisplaySettings::readHostEDID()
+      -> IDeviceSettingsHost::GetEDID()
+      -> dHostAIDLImpl::GetEDID()
+      -> HdmiOutputHelper::GetEdid()
+
+Pass criteria:
+    After connected-hotplug and approved EDID stimuli, readHostEDID succeeds and
+    its decoded bytes exactly match the approved HDMI Output EDID.
+
+Fail criteria:
+    The stimulus cannot be delivered, the JSON-RPC response is invalid or
+    unsuccessful, the EDID remains unavailable, or any returned byte differs
+    from the approved EDID.
+"""
 
 import time
 

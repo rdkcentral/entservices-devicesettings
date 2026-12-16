@@ -1,4 +1,26 @@
-"""Verify hotplug disconnect makes the STB AIDL EDID cache unavailable."""
+"""
+TCID02 - Verify the STB host EDID failure path after HDMI disconnection.
+
+Client API:
+    org.rdk.DisplaySettings.1.readHostEDID
+
+Server API path:
+    DisplaySettings::readHostEDID()
+      -> IDeviceSettingsHost::GetEDID()
+      -> dHostAIDLImpl::GetEDID()
+      -> HdmiOutputHelper::GetEdid()
+
+Pass criteria:
+    A valid EDID is established first; after hotplug=false clears the HDMI
+    Output cache, dHostAIDLImpl reports EDID unavailable and DisplaySettings
+    exposes the documented base64 "unknown" fallback. Reconnecting and
+    reinjecting the approved EDID must restore exact readback.
+
+Fail criteria:
+    The baseline or disconnect stimulus fails, a disconnected read returns
+    data other than "unknown", the response is malformed or unsuccessful, or
+    the approved EDID cannot be restored during cleanup.
+"""
 
 import time
 

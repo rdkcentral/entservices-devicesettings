@@ -1,4 +1,25 @@
-"""Verify dHostAIDLImpl returns a supported persisted MS12 configuration."""
+"""
+TCID03 - Verify retrieval of the persisted MS12 configuration.
+
+Client API:
+    org.rdk.DisplaySettings.1.getSupportedMS12Config
+
+Server API path:
+    DisplaySettings::getSupportedMS12Config()
+      -> IDeviceSettingsHost::GetMS12ConfigType()
+      -> dHostAIDLImpl::GetMS12ConfigType()
+      -> HostPersistence::getDefaultProperty("MS12.Config.Type")
+
+Pass criteria:
+    The JSON-RPC call succeeds and returns CONFIG_Z, CONFIG_X, CONFIG_Y, or
+    CONFIG_NONE. When DSHOST_EXPECTED_MS12_CONFIG is set, the returned value
+    must exactly equal that configured expectation.
+
+Fail criteria:
+    The response is malformed or unsuccessful, ms12config is missing or not a
+    string, the value is outside the supported set, or it differs from the
+    explicitly configured expected value.
+"""
 
 import os
 import time

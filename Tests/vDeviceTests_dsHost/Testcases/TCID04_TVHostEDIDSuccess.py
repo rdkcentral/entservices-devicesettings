@@ -1,4 +1,27 @@
-"""Verify the TV dHostAIDLImpl path reads EDID from HDMI Input AIDL."""
+"""
+TCID04 - Verify successful host EDID retrieval on a TV.
+
+Client APIs:
+    org.rdk.AVInput.1.readEDID and org.rdk.AVInput.1.writeEDID are used to
+    obtain and provision the existing HDMI Input EDID.
+    org.rdk.DisplaySettings.1.readHostEDID is the DSHost client API under test.
+
+Server API path:
+    DisplaySettings::readHostEDID()
+      -> IDeviceSettingsHost::GetEDID()
+      -> dHostAIDLImpl::GetEDID()
+      -> IHDMIInput::getEDID()
+
+Pass criteria:
+    AVInput returns a nonempty EDID of at most 256 bytes and accepts the same
+    value for provisioning; DisplaySettings readHostEDID then returns those
+    exact bytes, padded with zeros to the 256-byte host buffer.
+
+Fail criteria:
+    AVInput read or write fails, the source EDID is empty or exceeds 256 bytes,
+    the DisplaySettings response is malformed or unsuccessful, or its decoded
+    EDID does not exactly match the HDMI Input EDID before timeout.
+"""
 
 import time
 
