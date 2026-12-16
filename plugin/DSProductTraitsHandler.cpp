@@ -496,7 +496,11 @@ bool UXControllerStb::ApplyPreRebootConfig(PowerState currentState) const
 
 bool UXControllerStb::ApplyPreMaintenanceRebootConfig(PowerState currentState)
 {
-    return true;
+    bool ret = true;
+    if (WPEFramework::Exchange::IPowerManager::POWER_STATE_ON != currentState) {
+        ret = SetBootloaderPatternInternal(mfrBL_PATTERN_SILENT_LED_ON);
+    }
+    return ret;
 }
 
 bool UXControllerStb::ApplyPostRebootConfig(PowerState targetState, 
