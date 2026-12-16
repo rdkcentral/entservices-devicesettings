@@ -92,11 +92,16 @@ def parse_ms12_config(response, expected_id=42):
 
 
 def load_approved_edid_configuration():
-    path = Path(DSHOST_EDID_CONFIG)
+    return load_edid_configuration(Path(DSHOST_EDID_CONFIG), "approved")
+
+
+def load_edid_configuration(path, description):
     try:
         source = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
-        raise CaseFailure(f"Cannot read approved EDID configuration {path}: {exc}") from exc
+        raise CaseFailure(
+            f"Cannot read {description} EDID configuration {path}: {exc}"
+        ) from exc
 
     source = "\n".join(
         line.split("#", 1)[0].rstrip()
@@ -114,7 +119,7 @@ def load_approved_edid_configuration():
     )
     if match is None:
         raise CaseFailure(
-            f"{path}: expected the approved hdmioutput/edid_read configuration layout"
+            f"{path}: expected the hdmioutput/edid_read configuration layout"
         )
     values = match.group(2).strip()
     if re.fullmatch(
@@ -171,12 +176,23 @@ def response_rejected(response, expected_id=42):
 
 
 def establish_approved_edid():
+    from utils import PORT0_HOTPLUG_YAML
+
+    log_info(f"Sending connected hotplug stimulus: {PORT0_HOTPLUG_YAML}")
+    delivered, detail = send_vcomponent_command(PORT0_HOTPLUG_YAML)
+    if not delivered:
+        raise CaseFailure(f"HDMI Output connected hotplug stimulus failed: {detail}")
+
     path, expected = load_approved_edid_configuration()
     log_info(f"Sending approved DSDisplay EDID configuration unchanged: {path}")
     delivered, detail = send_vcomponent_command(path)
     if not delivered:
         raise CaseFailure(f"HDMI Output EDID stimulus failed: {detail}")
 
+    return wait_for_host_edid(expected, "exact approved EDID")
+
+
+def wait_for_host_edid(expected, description):
     deadline = time.monotonic() + EVENT_TIMEOUT
     while True:
         actual = read_host_edid()
@@ -184,7 +200,7 @@ def establish_approved_edid():
             return expected
         if time.monotonic() >= deadline:
             raise CaseFailure(
-                "DSHost did not expose the exact approved EDID before timeout; "
+                f"DSHost did not expose {description} before timeout; "
                 f"expected {len(expected)} bytes, received {len(actual)} bytes"
             )
         time.sleep(0.5)

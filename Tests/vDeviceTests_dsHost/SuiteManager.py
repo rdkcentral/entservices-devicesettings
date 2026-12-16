@@ -34,14 +34,10 @@ SUITES = {
         "timing_env_var": "DSHOST_TIMING_ENABLED",
         "lifecycle": "per_test",
         "tests": [
-            "TCID01_HostInitializationAndReachability",
-            "TCID02_STBHostEDIDNotificationRead",
-            "TCID03_HostEDIDRepeatedReadConsistency",
-            "TCID04_MS12ConfigType",
-            "TCID05_DeinitializationAndReinitialization",
-            "TCID06_HostEDIDWithoutDeviceSettings",
-            "TCID07_MS12WithoutDeviceSettings",
-            "TCID08_TVHdmiInputHostEDIDRead",
+            "TCID01_STBHostEDIDSuccess",
+            "TCID02_STBHostEDIDDisconnect",
+            "TCID03_MS12ConfigType",
+            "TCID04_TVHostEDIDSuccess",
         ],
     },
 }

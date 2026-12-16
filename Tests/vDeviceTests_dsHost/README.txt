@@ -21,7 +21,7 @@ Layout:
 Commands:
   python SuiteManager.py dshost --list
   python SuiteManager.py dshost
-  python SuiteManager.py dshost --test TCID02_STBHostEDIDNotificationRead
+  python SuiteManager.py dshost --test TCID02_STBHostEDIDDisconnect
   python SuiteManager.py -t dshost
 
 Implemented cases use the HDMI Input per-test lifecycle:
@@ -41,6 +41,7 @@ Configuration:
   DSHOST_PROFILE                 STB/TV override for remote target execution
   DSHOST_DEVICE_PROPERTIES       profile file, default /etc/device.properties
   DSHOST_EDID_CONFIG             approved DSDisplay EDID YAML override
+  DSHOST_EXPECTED_MS12_CONFIG    optional exact persisted MS12 value
   HDMIOUT_VCOMPONENT_API_URL     default http://TARGET_HOST:8083/api/postKVP
   AUTO_ACTIVATE_PLUGINS=0        disable lifecycle management
 
@@ -51,9 +52,9 @@ fail a run.
 Profile selection
 -----------------
 The runner reads RDK_PROFILE from DSHOST_PROFILE, the RDK_PROFILE environment
-variable, or /etc/device.properties, in that order. STB-only cases TCID01,
-TCID02, TCID03, TCID05, and TCID06 are skipped on TV. TCID08 is skipped unless
-the profile is TV. Profile-neutral MS12 cases TCID04 and TCID07 run on both.
+variable, or /etc/device.properties, in that order. STB-only cases TCID01 and
+TCID02 are skipped on TV. TCID04 is skipped unless the profile is TV.
+Profile-neutral MS12 case TCID03 runs on both.
 Set DSHOST_PROFILE when the tests execute off-target and TARGET_HOST points to
 the device under test.
 
@@ -77,19 +78,18 @@ the exact expected bytes through readHostEDID before it can pass.
 
 Default executable manifest
 ---------------------------
-TCID01 Verifies initialization through exact STB EDID callback/readback and
-MS12 configuration reachability.
-TCID02 Sends the approved EDID unchanged and verifies exact readHostEDID bytes.
-TCID03 Injects once and verifies three additional cached reads are identical.
-TCID04 Validates CONFIG_Z/CONFIG_X/CONFIG_Y/CONFIG_NONE from persisted MS12 data.
-TCID05 Restarts DeviceSettings/DisplaySettings, reinjects the approved EDID, and
-verifies EDID and MS12 recovery.
-TCID06 Deactivates DeviceSettings, verifies readHostEDID returns base64
-"unknown", then reactivates DeviceSettings and verifies exact EDID recovery.
-TCID07 Deactivates DeviceSettings, verifies getSupportedMS12Config is explicitly
-rejected, then reactivates DeviceSettings and verifies recovery.
-TCID08 On TV, activates AVInput, reads and writes back its existing port-0 EDID,
-then verifies readHostEDID returns the same bytes through HDMIInput.getEDID.
+TCID01 Sends connected hotplug and the approved EDID, then verifies exact
+readHostEDID bytes through the STB dHostAIDLImpl success path.
+TCID02 Sends hotplug=false, verifies the EDID cache becomes unavailable and
+DisplaySettings exposes "unknown", then restores the approved EDID.
+TCID03 Validates CONFIG_Z/CONFIG_X/CONFIG_Y/CONFIG_NONE from persisted MS12 data.
+Set DSHOST_EXPECTED_MS12_CONFIG to require an exact configured value.
+TCID04 On TV, activates AVInput, writes back its existing port-0 EDID, then
+verifies readHostEDID returns the same bytes through HDMIInput.getEDID.
+
+The suite intentionally does not deactivate DeviceSettings for negative cases.
+Doing so rejects the request before dHostAIDLImpl is called and therefore does
+not cover an AIDL failure branch.
 
 CPU temperature and chipset ID are not DSHost APIs. Preferred sleep mode,
 dsGetVersion, and deprecated DeviceInfo.hostedid are not tested.

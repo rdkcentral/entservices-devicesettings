@@ -1,0 +1,6 @@
+hdmioutput:
+  command: hotplug_state
+  description: Sends a disconnected hotplug state for HDMI output port 0.
+  params:
+    port: 0
+    connected: false

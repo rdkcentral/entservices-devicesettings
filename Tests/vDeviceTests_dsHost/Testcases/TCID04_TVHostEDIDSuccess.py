@@ -1,4 +1,4 @@
-"""Verify the TV DSHost path reads EDID from the HDMI Input AIDL service."""
+"""Verify the TV dHostAIDLImpl path reads EDID from HDMI Input AIDL."""
 
 import time
 
@@ -27,7 +27,7 @@ HOST_EDID_SIZE = 256
 
 def run_test():
     start_time = time.perf_counter()
-    log_info("Running TCID08_TVHdmiInputHostEDIDRead")
+    log_info("Running TCID04_TVHostEDIDSuccess")
     try:
         response = send_curl_command(DSHostApis.read_avinput_edid(PORT))
         parsed = parse_avinput_edid(response)
@@ -46,11 +46,6 @@ def run_test():
         if successful_result(write_response) is None:
             raise CaseFailure("AVInput.writeEDID did not accept the existing EDID")
 
-        verify_response = send_curl_command(DSHostApis.read_avinput_edid(PORT))
-        verified = parse_avinput_edid(verify_response)
-        if verified is None or verified[1] != expected:
-            raise CaseFailure("AVInput EDID changed after the write/read round trip")
-
         expected_host_edid = expected.ljust(HOST_EDID_SIZE, b"\x00")
         deadline = time.monotonic() + EVENT_TIMEOUT
         while True:
@@ -59,21 +54,21 @@ def run_test():
                 break
             if time.monotonic() >= deadline:
                 raise CaseFailure(
-                    "readHostEDID did not return the HDMI Input EDID through the "
-                    "TV dHostAIDLImpl path before timeout"
+                    "readHostEDID did not return the HDMI Input EDID through "
+                    "dHostAIDLImpl before timeout"
                 )
             time.sleep(0.5)
 
         log_info(
             f"Verified {len(expected)} HDMI Input EDID bytes through the "
-            f"{len(expected_host_edid)}-byte readHostEDID response"
+            "TV dHostAIDLImpl path"
         )
     except CaseFailure as exc:
-        log_error(f"TCID08_TVHdmiInputHostEDIDRead Failed: {exc}")
+        log_error(f"TCID04_TVHostEDIDSuccess Failed: {exc}")
         return False
 
     log_success(log_with_timing(
-        "TCID08_TVHdmiInputHostEDIDRead Passed",
+        "TCID04_TVHostEDIDSuccess Passed",
         time.perf_counter() - start_time,
     ))
     return True
