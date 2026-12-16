@@ -1,0 +1,6 @@
+hdmioutput:
+  command: hotplug_state
+  description: Sends the hotplug state change event for HDMI output ports.
+  params:
+    port: 0
+    connected: true
