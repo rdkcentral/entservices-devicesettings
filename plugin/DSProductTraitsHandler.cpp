@@ -301,6 +301,7 @@ bool UXControllerTvEu::ApplyPowerStateChangeConfig(PowerState newState,
 {
     bool ret = true;
     SyncDisplayPortsWithPowerState(newState);
+    DSLOG_INFO(" SetBootloaderPatternInternal normal ");
     ret = SetBootloaderPatternInternal(mfrBL_PATTERN_NORMAL);
     return ret;
 }
@@ -314,6 +315,7 @@ bool UXControllerTvEu::ApplyPreMaintenanceRebootConfig(PowerState currentState)
 {
     bool ret = true;
     if (WPEFramework::Exchange::IPowerManager::POWER_STATE_ON != currentState) {
+    DSLOG_INFO(" SetBootloaderPatternInternal SILENT");
         ret = SetBootloaderPatternInternal(mfrBL_PATTERN_SILENT);
     }
     return ret;
@@ -339,6 +341,8 @@ bool UXControllerTvEu::ApplyPostRebootConfig(PowerState targetState,
             DSLOG_INFO("Warning! Unhandled power transition. New state: %d", targetState);
             break;
     }
+    DSLOG_INFO(" SetBootloaderPatternInternal pattern: %d ",pattern);
+
     ret = SetBootloaderPatternFaultTolerant(pattern);
     return ret;
 }
@@ -374,6 +378,7 @@ bool UXControllerStbEu::ApplyPreMaintenanceRebootConfig(PowerState currentState)
 {
     bool ret = true;
     if (WPEFramework::Exchange::IPowerManager::POWER_STATE_ON != currentState) {
+        DSLOG_INFO(" SetBootloaderPatternInternal mfrBL_PATTERN_SILENT" );
         ret = SetBootloaderPatternInternal(mfrBL_PATTERN_SILENT);
     }
     return ret;
@@ -413,6 +418,7 @@ bool UXControllerTv::ApplyPowerStateChangeConfig(PowerState newState,
     _mutex.unlock();
 
     SyncDisplayPortsWithPowerState(newState);
+        DSLOG_INFO(" SetBootloaderPatternInternal mfrBL_PATTERN_normal" );
     bool ret = SetBootloaderPatternInternal(mfrBL_PATTERN_NORMAL);
     return ret;
 }
@@ -426,6 +432,7 @@ bool UXControllerTv::ApplyPreMaintenanceRebootConfig(PowerState currentState)
 {
     bool ret = true;
     if (WPEFramework::Exchange::IPowerManager::POWER_STATE_ON != currentState) {
+        DSLOG_INFO(" SetBootloaderPatternInternal mfrBL_PATTERN_ledon" );
         ret = SetBootloaderPatternInternal(mfrBL_PATTERN_SILENT_LED_ON);
     }
     return ret;
