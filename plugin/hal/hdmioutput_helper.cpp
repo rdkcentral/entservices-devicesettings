@@ -47,6 +47,8 @@ thread_local const void* t_inCallback = nullptr;
 
 constexpr int kMaxOpenAttempts = 20;
 constexpr std::chrono::milliseconds kOpenRetryWait(50);
+constexpr std::chrono::milliseconds kCloseTimeout(1000);
+constexpr std::chrono::milliseconds kCloseRetryWait(50);
 
 } // namespace
 
@@ -109,6 +111,22 @@ public:
 private:
     HdmiOutputHelper& _helper;
     const int32_t _id;
+};
+
+class HdmiOutputHelper::DeathWatcher : public android::IBinder::DeathRecipient {
+public:
+    explicit DeathWatcher(std::atomic<uint32_t>& generation)
+        : _generation(generation)
+    {
+    }
+
+    void binderDied(const android::wp<android::IBinder>&) override
+    {
+        ++_generation;
+    }
+
+private:
+    std::atomic<uint32_t>& _generation;
 };
 
 // ---------------------------------------------------------------------------
@@ -174,6 +192,68 @@ HdmiOutputHelper& HdmiOutputHelper::Instance()
     return *instance;
 }
 
+bool HdmiOutputHelper::NoteStatus(const android::binder::Status& status)
+{
+    if (!status.isOk() && status.transactionError() == android::DEAD_OBJECT) {
+        ++_deathGeneration;
+        return true;
+    }
+    return false;
+}
+
+void HdmiOutputHelper::LinkDeath(const android::sp<android::IBinder>& binder) // _openLock held
+{
+    if (binder == nullptr) {
+        return;
+    }
+    if (_deathWatcher == nullptr) {
+        _deathWatcher = new DeathWatcher(_deathGeneration);
+    }
+    if (binder->linkToDeath(_deathWatcher) != android::OK) {
+        // The service is already gone, or death cannot be observed: force a rebind next time.
+        ++_deathGeneration;
+    }
+}
+
+void HdmiOutputHelper::ResetEntrySession(Entry& e, const bool dropOutput) // _openLock held
+{
+    std::lock_guard<std::mutex> state(_stateLock);
+    e.controller.clear();
+    e.controllerListener.clear();
+    e.eventListener.clear();
+    e.eventListenerRegistered = false;
+    if (dropOutput) {
+        e.output.clear();
+    }
+    e.hotPlug.reset();
+    e.hdcp.reset();
+    e.state.reset();
+    e.edid.reset();
+    _edidCv.notify_all();
+}
+
+void HdmiOutputHelper::ApplyDeath() // _openLock held
+{
+    const uint32_t generation = _deathGeneration.load();
+    if (generation == _handledGeneration) {
+        return;
+    }
+    _handledGeneration = generation;
+    DSLOG_WARN("HDMI Output service died; dropping cached proxies and sessions");
+
+    if (_manager != nullptr && _deathWatcher != nullptr) {
+        android::IInterface::asBinder(_manager)->unlinkToDeath(_deathWatcher);
+    }
+    _manager.clear();
+    for (auto& kv : _entries) {
+        if (kv.second.output != nullptr && _deathWatcher != nullptr) {
+            android::IInterface::asBinder(kv.second.output)->unlinkToDeath(_deathWatcher);
+        }
+        // Leases keep their own (now dead) proxies until released; new Acquire() calls rebind.
+        ResetEntrySession(kv.second, true);
+    }
+}
+
 bool HdmiOutputHelper::EnsureManager() // _openLock held
 {
     // Binder threads are required to receive the callbacks, including the hot-plug event that
@@ -181,8 +261,13 @@ bool HdmiOutputHelper::EnsureManager() // _openLock held
     static std::once_flag threadPoolOnce;
     std::call_once(threadPoolOnce, [] { android::ProcessState::self()->startThreadPool(); });
 
+    ApplyDeath();
     if (_manager == nullptr) {
         _manager = GetService<Manager>();
+        if (_manager != nullptr) {
+            LinkDeath(android::IInterface::asBinder(_manager));
+            ApplyDeath(); // linking failed because the service is already dead
+        }
     }
     if (_manager == nullptr) {
         DSLOG_ERR("HDMI Output AIDL service is not available");
@@ -199,7 +284,9 @@ bool HdmiOutputHelper::GetOutputIds(std::vector<int32_t>& ids)
         return false;
     }
     std::vector<Output::Id> outputIds;
-    if (!_manager->getHDMIOutputIds(&outputIds).isOk()) {
+    const auto idsStatus = _manager->getHDMIOutputIds(&outputIds);
+    if (!idsStatus.isOk()) {
+        NoteStatus(idsStatus);
         DSLOG_ERR("getHDMIOutputIds failed");
         return false;
     }
@@ -219,7 +306,9 @@ bool HdmiOutputHelper::GetOutputCapabilities(const int32_t outputId, com::rdk::h
     if (entry == nullptr || entry->output == nullptr) {
         return false;
     }
-    if (!entry->output->getCapabilities(&capabilities).isOk()) {
+    const auto capStatus = entry->output->getCapabilities(&capabilities);
+    if (!capStatus.isOk()) {
+        NoteStatus(capStatus);
         DSLOG_ERR("getCapabilities failed for HDMI output id=%d", outputId);
         return false;
     }
@@ -232,7 +321,9 @@ bool HdmiOutputHelper::GetPlatformCapabilities(com::rdk::hal::hdmioutput::Platfo
     if (!EnsureManager()) {
         return false;
     }
-    if (!_manager->getCapabilities(&capabilities).isOk()) {
+    const auto platformStatus = _manager->getCapabilities(&capabilities);
+    if (!platformStatus.isOk()) {
+        NoteStatus(platformStatus);
         DSLOG_ERR("IHDMIOutputManager.getCapabilities failed");
         return false;
     }
@@ -248,17 +339,21 @@ HdmiOutputHelper::Entry* HdmiOutputHelper::FindEntry(const int32_t id)
 
 HdmiOutputHelper::Entry* HdmiOutputHelper::GetOrCreateEntry(const int32_t id) // _openLock held
 {
-    if (Entry* existing = FindEntry(id)) {
+    Entry* existing = FindEntry(id);
+    if (existing != nullptr && existing->output != nullptr) {
         return existing;
     }
 
     Output::Id outputId;
     outputId.value = id;
     android::sp<Output> output;
-    if (!_manager->getHDMIOutput(outputId, &output).isOk() || output == nullptr) {
+    const auto outputStatus = _manager->getHDMIOutput(outputId, &output);
+    if (!outputStatus.isOk() || output == nullptr) {
+        NoteStatus(outputStatus);
         DSLOG_ERR("getHDMIOutput failed for id=%d", id);
         return nullptr;
     }
+    LinkDeath(android::IInterface::asBinder(output));
 
     std::lock_guard<std::mutex> state(_stateLock);
     Entry& entry = _entries[id];
@@ -273,6 +368,7 @@ HdmiOutputHelper::AcquireStatus HdmiOutputHelper::OpenSession(Entry& e) // _open
         State state = State::UNKNOWN;
         const auto stateStatus = e.output->getState(&state);
         if (!stateStatus.isOk()) {
+            NoteStatus(stateStatus);
             DSLOG_ERR("getState() failed on HDMI output id=%d: %s", e.id, stateStatus.toString8().c_str());
             return AcquireStatus::UNAVAILABLE;
         }
@@ -302,6 +398,9 @@ HdmiOutputHelper::AcquireStatus HdmiOutputHelper::OpenSession(Entry& e) // _open
 
         android::sp<Controller> controller;
         const auto openStatus = e.output->open(e.controllerListener, &controller);
+        if (NoteStatus(openStatus)) {
+            return AcquireStatus::UNAVAILABLE;
+        }
         if (!openStatus.isOk() || controller == nullptr) {
             // Another client may have won the race after the state was read: re-read and decide again.
             DSLOG_WARN("open() on HDMI output id=%d failed (attempt %d): %s",
@@ -310,29 +409,25 @@ HdmiOutputHelper::AcquireStatus HdmiOutputHelper::OpenSession(Entry& e) // _open
             continue;
         }
 
+        {
+            std::lock_guard<std::mutex> state(_stateLock);
+            e.controller = controller;
+        }
+
         bool registered = false;
         e.eventListenerRegistered = e.output->registerEventListener(e.eventListener, &registered).isOk() && registered;
         if (!e.eventListenerRegistered) {
             DSLOG_ERR("registerEventListener failed on HDMI output id=%d", e.id);
-            bool closed = false;
-            e.output->close(controller, &closed);
+            CloseSession(e);
             return AcquireStatus::UNAVAILABLE;
         }
 
         if (!controller->start().isOk()) {
             DSLOG_ERR("HDMIOutputController::start() failed for id=%d", e.id);
-            bool unregistered = false;
-            e.output->unregisterEventListener(e.eventListener, &unregistered);
-            e.eventListenerRegistered = false;
-            bool closed = false;
-            e.output->close(controller, &closed); // roll back READY to CLOSED
+            CloseSession(e);
             return AcquireStatus::UNAVAILABLE;
         }
 
-        {
-            std::lock_guard<std::mutex> state(_stateLock);
-            e.controller = controller;
-        }
         DSLOG_INFO("HDMI output id=%d opened and started", e.id);
         return AcquireStatus::OPENED_BY_THIS_CALL;
     }
@@ -341,39 +436,94 @@ HdmiOutputHelper::AcquireStatus HdmiOutputHelper::OpenSession(Entry& e) // _open
     return AcquireStatus::UNAVAILABLE;
 }
 
-void HdmiOutputHelper::CloseSession(Entry& e) // _openLock held
+bool HdmiOutputHelper::CloseSession(Entry& e) // _openLock held
 {
     if (e.controller != nullptr) {
-        // stop() needs STARTED and close() needs READY; other states raise EX_ILLEGAL_STATE.
-        State state = State::STARTED;
-        if (!e.output->getState(&state).isOk()) {
-            state = State::STARTED;
+        const auto deadline = std::chrono::steady_clock::now() + kCloseTimeout;
+        bool stopRequested = false;
+        bool closeRequested = false;
+        for (;;) {
+            State state = State::UNKNOWN;
+            const auto stateStatus = e.output->getState(&state);
+            if (!stateStatus.isOk()) {
+                if (NoteStatus(stateStatus)) {
+                    ApplyDeath();
+                    return true;
+                }
+                DSLOG_ERR("getState() failed while closing HDMI output id=%d: %s",
+                    e.id, stateStatus.toString8().c_str());
+                return false;
+            }
+            if (state == State::CLOSED) {
+                break;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                DSLOG_ERR("Timed out closing HDMI output id=%d (state=%d)",
+                    e.id, static_cast<int>(state));
+                return false;
+            }
+            if (state == State::STARTED && !stopRequested && !closeRequested) {
+                const auto stopStatus = e.controller->stop();
+                if (!stopStatus.isOk()) {
+                    if (NoteStatus(stopStatus)) {
+                        ApplyDeath();
+                        return true;
+                    }
+                    DSLOG_ERR("stop() failed for HDMI output id=%d: %s",
+                        e.id, stopStatus.toString8().c_str());
+                    return false;
+                }
+                stopRequested = true;
+                continue;
+            } else if (state == State::READY && !closeRequested) {
+                bool closed = false;
+                const auto closeStatus = e.output->close(e.controller, &closed);
+                if (!closeStatus.isOk() || !closed) {
+                    if (NoteStatus(closeStatus)) {
+                        ApplyDeath();
+                        return true;
+                    }
+                    DSLOG_ERR("close() failed for HDMI output id=%d: %s, closed=%d",
+                        e.id, closeStatus.toString8().c_str(), closed);
+                    return false;
+                }
+                closeRequested = true;
+                continue;
+            }
+            std::this_thread::sleep_for(kCloseRetryWait);
         }
-        if (state == State::STARTED) {
-            e.controller->stop();
-            state = State::READY;
-        }
-        if (state == State::READY) {
-            bool closed = false;
-            e.output->close(e.controller, &closed);
-        }
+
+        std::lock_guard<std::mutex> state(_stateLock);
+        e.controller.clear();
     }
     if (e.eventListenerRegistered && e.eventListener != nullptr) {
         bool unregistered = false;
-        e.output->unregisterEventListener(e.eventListener, &unregistered);
+        const auto unregisterStatus = e.output->unregisterEventListener(e.eventListener, &unregistered);
+        if (!unregisterStatus.isOk()) {
+            if (NoteStatus(unregisterStatus)) {
+                ApplyDeath();
+                return true;
+            }
+            DSLOG_ERR("unregisterEventListener failed for HDMI output id=%d: %s",
+                e.id, unregisterStatus.toString8().c_str());
+            return false;
+        }
+        if (!unregistered) {
+            DSLOG_WARN("HDMI output event listener already absent for id=%d", e.id);
+        }
     }
     e.eventListenerRegistered = false;
     e.controllerListener.clear();
     e.eventListener.clear();
 
     std::lock_guard<std::mutex> state(_stateLock);
-    e.controller.clear();
     e.hotPlug.reset();
     e.hdcp.reset();
     e.state.reset();
     e.edid.reset();
     _edidCv.notify_all();
     DSLOG_INFO("HDMI output id=%d closed", e.id);
+    return true;
 }
 
 HdmiOutputHelper::Lease HdmiOutputHelper::Acquire(const int32_t outputId, Callbacks callbacks)
@@ -382,6 +532,7 @@ HdmiOutputHelper::Lease HdmiOutputHelper::Acquire(const int32_t outputId, Callba
     lease._id = outputId;
 
     std::shared_ptr<Subscriber> subscriber;
+    std::unique_lock<std::mutex> initialDelivery;
     {
         std::lock_guard<std::mutex> open(_openLock);
 
@@ -390,6 +541,12 @@ HdmiOutputHelper::Lease HdmiOutputHelper::Acquire(const int32_t outputId, Callba
         }
         Entry* e = GetOrCreateEntry(outputId);
         if (e == nullptr) {
+            return lease;
+        }
+
+        // A failed shutdown leaves ownership or listener cleanup pending without any leases.
+        if (e->refs == 0 && (e->controller != nullptr || e->eventListenerRegistered)
+            && !CloseSession(*e)) {
             return lease;
         }
 
@@ -405,6 +562,8 @@ HdmiOutputHelper::Lease HdmiOutputHelper::Acquire(const int32_t outputId, Callba
 
         subscriber = std::make_shared<Subscriber>();
         subscriber->cb = std::move(callbacks);
+        // Lock before publication so live Binder callbacks cannot overtake the initial replay.
+        initialDelivery = std::unique_lock<std::mutex>(subscriber->callMutex);
         {
             std::lock_guard<std::mutex> state(_stateLock);
             lease._token = ++_nextToken;
@@ -417,6 +576,7 @@ HdmiOutputHelper::Lease HdmiOutputHelper::Acquire(const int32_t outputId, Callba
     }
 
     ReplayCachedState(outputId, *subscriber);
+    initialDelivery.unlock();
     return lease;
 }
 
@@ -447,6 +607,7 @@ void HdmiOutputHelper::Release(const int32_t id, const uint32_t token)
 
     // 3. The last reference stops and closes the session.
     std::lock_guard<std::mutex> open(_openLock);
+    ApplyDeath();
     Entry* e = FindEntry(id);
     if (e == nullptr) {
         return;
@@ -464,8 +625,8 @@ void HdmiOutputHelper::Release(const int32_t id, const uint32_t token)
 void HdmiOutputHelper::ReplayCachedState(const int32_t id, Subscriber& subscriber)
 {
     // The service reports hot-plug only while opening, so a component that attaches later must be
-    // told the cached values. Not routed through callMutex on purpose: the lease has not been
-    // returned yet so Reset() cannot run concurrently, and the caller may hold its own lock.
+    // told the cached values. The caller holds callMutex from before subscriber publication, so
+    // live delivery through Invoke() cannot overtake this initial replay.
     std::optional<bool> hotPlug;
     std::optional<std::pair<HdcpStatus, HdcpVersion>> hdcp;
     std::optional<std::pair<State, State>> stateValue;
@@ -480,14 +641,16 @@ void HdmiOutputHelper::ReplayCachedState(const int32_t id, Subscriber& subscribe
         stateValue = it->second.state;
     }
     try {
-        if (hotPlug.has_value() && subscriber.cb.onHotPlug) {
-            subscriber.cb.onHotPlug(id, *hotPlug);
+        if (stateValue.has_value() && subscriber.cb.onStateChanged) {
+            subscriber.cb.onStateChanged(id, stateValue->first, stateValue->second);
         }
         if (hdcp.has_value() && subscriber.cb.onHdcpStatus) {
             subscriber.cb.onHdcpStatus(id, hdcp->first, hdcp->second);
         }
-        if (stateValue.has_value() && subscriber.cb.onStateChanged) {
-            subscriber.cb.onStateChanged(id, stateValue->first, stateValue->second);
+        // A cached state transition may predate the latest sink change. Apply the current
+        // hot-plug value last so it remains authoritative for connectivity.
+        if (hotPlug.has_value() && subscriber.cb.onHotPlug) {
+            subscriber.cb.onHotPlug(id, *hotPlug);
         }
     } catch (...) {
         DSLOG_ERR("exception in HDMI output replay callback (ignored)");
@@ -597,6 +760,17 @@ void HdmiOutputHelper::OnEdid(const int32_t id, const std::vector<uint8_t>& edid
     _edidCv.notify_all();
 }
 
+bool HdmiOutputHelper::GetCachedHotPlugState(const int32_t outputId, bool& connected)
+{
+    std::lock_guard<std::mutex> state(_stateLock);
+    const auto it = _entries.find(outputId);
+    if (it == _entries.end() || !it->second.hotPlug.has_value()) {
+        return false;
+    }
+    connected = *it->second.hotPlug;
+    return true;
+}
+
 HdmiOutputHelper::EdidStatus HdmiOutputHelper::GetEdid(const int32_t outputId, std::vector<uint8_t>& edid,
     const std::chrono::milliseconds timeout)
 {
@@ -613,12 +787,12 @@ HdmiOutputHelper::EdidStatus HdmiOutputHelper::GetEdid(const int32_t outputId, s
     if (it == _entries.end()) {
         return EdidStatus::TIMEOUT;
     }
+    if (it->second.hotPlug.has_value() && !*it->second.hotPlug) {
+        return EdidStatus::DISCONNECTED;
+    }
     if (it->second.edid.has_value()) {
         edid = *it->second.edid;
         return EdidStatus::AVAILABLE;
-    }
-    if (it->second.hotPlug.has_value() && !*it->second.hotPlug) {
-        return EdidStatus::DISCONNECTED;
     }
     return EdidStatus::TIMEOUT;
 }
