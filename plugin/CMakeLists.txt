@@ -76,7 +76,7 @@ add_library(${PLUGIN_IMPLEMENTATION} SHARED
     DSPwrEventListener.cpp
     DSProductTraitsHandler.cpp
     HalFactoryUtility.cpp
-    ServiceManagerCheck.cpp
+    hal/ServiceManagerCheck.cpp
     )
 
 include_directories(

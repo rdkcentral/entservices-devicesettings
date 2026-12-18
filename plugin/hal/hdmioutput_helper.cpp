@@ -545,9 +545,10 @@ HdmiOutputHelper::Lease HdmiOutputHelper::Acquire(const int32_t outputId, Callba
         }
 
         // A failed shutdown leaves ownership or listener cleanup pending without any leases.
-        if (e->refs == 0 && (e->controller != nullptr || e->eventListenerRegistered)
-            && !CloseSession(*e)) {
-            return lease;
+         if (e->refs == 0 && (e->controller != nullptr || e->eventListenerRegistered)) {
+             if (!CloseSession(*e) || e->output == nullptr) {
+                 return lease;
+             }
         }
 
         AcquireStatus status;

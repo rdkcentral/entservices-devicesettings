@@ -26,7 +26,7 @@
 #include <core/Portability.h>
 
 #include "HalFactoryUtility.h"
-#include "ServiceManagerCheck.h"
+#include "hal/ServiceManagerCheck.h"
 #include "UtilsLogging.h"
 
 std::unordered_map<std::string, HalFactoryUtility::BackendType> HalFactoryUtility::mBackendType;
@@ -41,7 +41,7 @@ bool HalFactoryUtility::isAidlServiceAvailable(const android::String16 &expected
 
     if (!isServiceManagerAvailable()) {
         LOGINFO("Not able to access service manager; falling back to legacy HAL\r\n");
-        backendTypeIt->second = BackendType::LEGACY;
+        mBackendType.emplace(serviceName, BackendType::LEGACY);
         return false;
     }
 
