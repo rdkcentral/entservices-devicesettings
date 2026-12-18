@@ -35,6 +35,7 @@
 #include <com/rdk/hal/hdmioutput/PlatformCapabilities.h>
 #include <com/rdk/hal/hdmioutput/State.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -52,7 +53,8 @@
 // listener can be registered per output, so two components must never open the same output
 // independently. Components call Acquire(): the first caller opens and starts the output,
 // later callers for the same id attach to the already open session. The session is stopped
-// and closed when the last lease is released.
+// and closed when the last lease is released. Failed shutdowns retain ownership or pending
+// listener cleanup for the next Acquire() to retry before opening a new session.
 //
 // Must be built into a single shared object (it is implemented in hdmioutput_helper.cpp) so
 // that exactly one instance exists per process.
@@ -130,6 +132,9 @@ public:
     // The first caller for an id opens the output; later callers share it. Never throws.
     Lease Acquire(int32_t outputId, Callbacks callbacks);
 
+    // Latest Hot Plug Detect state reported by the HDMI Output service.
+    bool GetCachedHotPlugState(int32_t outputId, bool& connected);
+
     // Latest sink EDID delivered by IHDMIOutputControllerListener.onEDID(). The service sends it
     // asynchronously after the hot-plug event, so a connected sink gets up to `timeout` to deliver it.
     // The cache is cleared on every hot-plug event and when the session closes.
@@ -169,11 +174,19 @@ private:
         std::map<uint32_t, std::shared_ptr<Subscriber>> subs;
     };
 
+    class DeathWatcher;
+
     bool EnsureManager();
+    // Binder death handling: the watcher and DEAD_OBJECT replies bump _deathGeneration, and the
+    // next operation holding _openLock drops the cached proxies and sessions (see ApplyDeath()).
+    bool NoteStatus(const android::binder::Status& status);
+    void LinkDeath(const android::sp<android::IBinder>& binder);
+    void ApplyDeath();
+    void ResetEntrySession(Entry& entry, bool dropOutput); // _openLock held
     Entry* GetOrCreateEntry(int32_t id);
     Entry* FindEntry(int32_t id);
     AcquireStatus OpenSession(Entry& entry);
-    void CloseSession(Entry& entry);
+    bool CloseSession(Entry& entry);
     void Release(int32_t id, uint32_t token);
     void ReplayCachedState(int32_t id, Subscriber& subscriber);
 
@@ -192,6 +205,9 @@ private:
     // Lock order: _openLock, then _stateLock. Binder callbacks only take _stateLock.
 
     android::sp<Manager> _manager;       // guarded by _openLock
+    android::sp<android::IBinder::DeathRecipient> _deathWatcher; // guarded by _openLock
+    std::atomic<uint32_t> _deathGeneration{0};
+    uint32_t _handledGeneration = 0;     // guarded by _openLock
     std::map<int32_t, Entry> _entries;   // structure guarded by _openLock and _stateLock
     uint32_t _nextToken = 0;             // guarded by _stateLock
     std::condition_variable _edidCv;     // used with _stateLock; signalled on EDID, hot-plug and close

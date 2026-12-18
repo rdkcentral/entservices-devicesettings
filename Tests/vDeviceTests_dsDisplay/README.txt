@@ -5,9 +5,9 @@ Run from this directory:
   python SuiteManager.py devicesettings
   python SuiteManager.py devicesettings --test TCID02_DisplayAspectRatio
   python SuiteManager.py -t devicesettings
-  python SuiteManager.py devicesettings --test TCID04_EdidBeforeHotplugOrdering --test TCID05_DisplaySettingsRestartEdidRecovery --timing
+  python SuiteManager.py devicesettings --test TCID04_ConnectedDeviceRepeaterQuery --test TCID05_DisplaySettingsRestartEdidRecovery --timing
 
-The runner uses 11 sequential modules as an explicit manifest: TCID01-TCID11.
+The runner uses 11 sequential modules as an explicit manifest: TCID01-TCID10.
 Missing cases fail
 explicitly; the suite does not
 import the HDMI Input test harness. Cases return True, False, or SKIPPED.
@@ -138,8 +138,14 @@ It returns (http_status, response_body); transport failure
 returns status 0 with a logged reason, never synthetic HTTP success.
 Exception: curl 52 with an empty body and HTTP 000 returns the explicit
 VCOMPONENT_NO_HTTP_ACK (-52) status. This target behavior also occurs in the
-HDMI Input harness. The hotplug/EDID setup sequence continues to send the EDID
-file and requires exact readEDID readback within the configured deadline.
+HDMI Input harness. Callers must explicitly opt in to accepting that status
+and then require positive evidence for that exact stimulus. Hotplug commands
+require an HTTP acknowledgement unless the caller waits for the corresponding
+connectedVideoDisplaysUpdated event or exact EDID readback verifies the combined
+connected-sink setup. Silence and unchanged pre-existing state are not delivery
+evidence. EDID commands may use exact readEDID readback within the configured
+deadline. Scenarios with no downstream evidence are skipped when delivery is
+unconfirmed rather than reported as product failures.
 No HTTP 200 is synthesized. Empty replies do not prove HPD callbacks, state
 events, or EDID delivery; unchanged pre-existing EDID alone is not callback
 coverage. Other transport failures and HTTP errors still fail immediately.
