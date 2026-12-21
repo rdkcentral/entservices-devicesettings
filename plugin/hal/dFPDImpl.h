@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <atomic>
 #include <mutex>
 #include <unistd.h>
 #include "dFPD.h"
@@ -35,7 +36,7 @@
 #include <WPEFramework/interfaces/IDeviceSettingsFPD.h>
 #include "DeviceSettingsTypes.h"
 
-static int fpd_isInitialized = 0;
+static std::atomic<bool> fpd_isInitialized{false};
 static int fpd_isPlatInitialized = 0;
 static std::mutex fpd_initMutex;
 
@@ -56,6 +57,7 @@ static _FPDSettings_t srvFPDSettings[dsFPD_INDICATOR_MAX];
 static dsFPDBrightness_t _dsPowerBrightness = dsFPD_BRIGHTNESS_MAX;
 static dsFPDBrightness_t _dsTextBrightness  = dsFPD_BRIGHTNESS_MAX;
 static dsFPDColor_t      _dsPowerLedColor   = dsFPD_COLOR_BLUE;
+
 
 class dFPDImpl : public hal::dFPD::IPlatform {
 
@@ -175,6 +177,13 @@ public:
         return true;
     }
 
+    // Thread-safe read of whether EnsurePlatInit() has actually run dsFPInit() yet.
+    bool IsPlatInitialized()
+    {
+        std::lock_guard<std::mutex> lock(fpd_initMutex);
+        return fpd_isPlatInitialized != 0;
+    }
+
     // Implementation of all FPD Platform interface methods
     uint32_t SetFPDTime(const FPDTimeFormat timeFormat, const uint32_t minutes, const uint32_t seconds) override
     {
@@ -244,14 +253,41 @@ public:
         return retCode;
     }
 
+    // Persisted Power.brightness, or the default if not persisted.
+    uint32_t GetPersistedBrightness()
+    {
+        int persisted = dsFPD_BRIGHTNESS_DEFAULT;
+        try {
+            persisted = atoi(device::HostPersistence::getInstance().getProperty("Power.brightness").c_str());
+            if (persisted == dsFPD_BRIGHTNESS_MAX) {
+                persisted = dsFPD_BRIGHTNESS_DEFAULT;
+            }
+        } catch (...) {
+            DSLOG_INFO(" Power.brightness not persisted, using default %d", persisted);
+        }
+        DSLOG_INFO(" persisted brightness=%d (deferred, HAL not initialised)", persisted);
+        return static_cast<uint32_t>(persisted);
+    }
+
     uint32_t GetFPDBrightness(const FPDIndicator indicator, uint32_t &brightNess, const bool persist) override
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" indicator %d, persist=%s", static_cast<int>(indicator), persist ? "true" : "false");
+#ifndef DISABLE_FPD_BOOT_BLINK
+        if (!IsPlatInitialized()) {
+            if (static_cast<int>(indicator) < dsFPD_INDICATOR_MAX) {
+                brightNess = GetPersistedBrightness();
+                return WPEFramework::Core::ERROR_NONE;
+            }
+            DSLOG_ERR(" Invalid indicator %d", static_cast<int>(indicator));
+            return retCode;
+        }
+#else
         if (!EnsurePlatInit()) {
             DSLOG_ERR(" FPD HAL not initialised");
             return retCode;
         }
+#endif
         
         if (static_cast<int>(indicator) < dsFPD_INDICATOR_MAX) {
             dsFPDBrightness_t halBrightness = 0;
@@ -338,14 +374,47 @@ public:
         return retCode;
     }
 
+    // Persisted Power.Color, or BLUE if not persisted.
+    uint32_t GetPersistedColor()
+    {
+        std::string colorStr;
+        try {
+            colorStr = device::HostPersistence::getInstance().getProperty("Power.Color");
+        } catch (...) {
+            colorStr = "BLUE";
+        }
+
+        dsFPDColor_t color;
+        if      (colorStr == "GREEN")  color = dsFPD_COLOR_GREEN;
+        else if (colorStr == "RED")    color = dsFPD_COLOR_RED;
+        else if (colorStr == "YELLOW") color = dsFPD_COLOR_YELLOW;
+        else if (colorStr == "ORANGE") color = dsFPD_COLOR_ORANGE;
+        else                           color = dsFPD_COLOR_BLUE;
+
+        DSLOG_INFO(" Power.Color=%s -> color %d (deferred, HAL not initialised)",
+                colorStr.c_str(), static_cast<int>(color));
+        return static_cast<uint32_t>(color);
+    }
+
     uint32_t GetFPDColor(const FPDIndicator indicator, uint32_t &color) override
     {
         uint32_t retCode = WPEFramework::Core::ERROR_GENERAL;
         DSLOG_INFO(" indicator %d", static_cast<int>(indicator));
+#ifndef DISABLE_FPD_BOOT_BLINK
+        if (!IsPlatInitialized()) {
+            if (static_cast<int>(indicator) < dsFPD_INDICATOR_MAX) {
+                color = GetPersistedColor();
+                return WPEFramework::Core::ERROR_NONE;
+            }
+            DSLOG_ERR(" Invalid indicator %d", static_cast<int>(indicator));
+            return retCode;
+        }
+#else
         if (!EnsurePlatInit()) {
             DSLOG_ERR(" FPD HAL not initialised");
             return retCode;
         }
+#endif
         
         if (static_cast<int>(indicator) < dsFPD_INDICATOR_MAX) {
             dsFPDColor_t halColor = 0;
