@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "Module.h"
 #include <cstdint>
 #include <memory>
 #include <string>
